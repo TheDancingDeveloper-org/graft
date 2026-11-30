@@ -17,7 +17,7 @@ use graft_proto::{
     context::{CallContext, Principal},
     types::{
         Blame, Diff, FileDiff, GetChangesets, History, ListTree, Log, Page, PatchOptions, PathAt,
-        ResolveRef,
+        ResolveRef, Search, SearchResult,
     },
 };
 use rmcp::{
@@ -52,6 +52,8 @@ use crate::write::COMMIT_MAX_BYTES;
 /// Log page size: default and maximum.
 const LOG_DEFAULT: u32 = 50;
 const LOG_MAX: u32 = 100;
+const SEARCH_DEFAULT: u32 = 50;
+const SEARCH_MAX: u32 = 200;
 /// Directory listing page size: default and maximum.
 const LS_DEFAULT: u32 = 100;
 const LS_MAX: u32 = 500;
@@ -137,6 +139,36 @@ pub struct BlameArgs {
     pub start_line: Option<u32>,
     /// One past the last line (default: at most 1,000 lines from the start).
     pub end_line: Option<u32>,
+}
+
+/// Arguments of `graft_search`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchArgs {
+    /// Repository name.
+    pub repo: String,
+    /// The pattern: a literal unless `regex` is true.
+    pub pattern: String,
+    /// The snapshot: an id or a ref name (default `main`).
+    pub at: Option<String>,
+    /// Treat `pattern` as a regular expression (Rust regex syntax).
+    #[serde(default)]
+    pub regex: bool,
+    /// Match case-insensitively.
+    #[serde(default)]
+    pub ignore_case: bool,
+    /// Restrict to these paths or directories.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// File-name globs such as `*.rs`; a glob with `/` matches the full path.
+    #[serde(default)]
+    pub globs: Vec<String>,
+    /// Context lines before and after each match (0 to 10, default 0).
+    pub context: Option<u32>,
+    /// Matches per page (1 to 200, default 50).
+    pub limit: Option<u32>,
+    /// Resume token from the previous page's `next`.
+    pub cursor: Option<String>,
 }
 
 /// Arguments of `graft_read`.
@@ -593,6 +625,55 @@ impl<A: RepoApi + WorkspaceApi + Send + Sync + 'static> McpServer<A> {
         .await
     }
 
+    async fn search(
+        &self,
+        cx: &CallContext,
+        args: SearchArgs,
+    ) -> Result<CallToolResult, ToolError> {
+        let at = self
+            .resolve(cx, &args.repo, args.at.as_deref().unwrap_or("main"))
+            .await?;
+        let paths = parse_paths(&args.paths)?;
+        let size = page_size(args.limit, SEARCH_DEFAULT, SEARCH_MAX)?;
+        fit(
+            size,
+            |limit| {
+                let req = Search {
+                    repo: args.repo.clone(),
+                    at,
+                    pattern: args.pattern.clone(),
+                    regex: args.regex,
+                    ignore_case: args.ignore_case,
+                    paths: paths.clone(),
+                    globs: args.globs.clone(),
+                    context: args.context.unwrap_or(0),
+                    page: Page {
+                        limit,
+                        token: args.cursor.clone(),
+                    },
+                };
+                self.api.search(cx, req)
+            },
+            |r: SearchResult, _| {
+                json!({
+                    "at": at.to_string(),
+                    "matches": r.matches.iter().map(|m| json!({
+                        "path": m.path.as_str(),
+                        "line": m.line,
+                        "text": m.text,
+                        "before": m.before,
+                        "after": m.after,
+                    })).collect::<Vec<_>>(),
+                    "next": r.next,
+                    "truncated": r.truncated,
+                    "files_scanned": r.files_scanned,
+                    "files_skipped": r.files_skipped,
+                })
+            },
+        )
+        .await
+    }
+
     async fn read(&self, cx: &CallContext, args: ReadArgs) -> Result<CallToolResult, ToolError> {
         let at = self.resolve(cx, &args.repo, &args.at).await?;
         let path = parse_path(&args.path)?;
@@ -813,6 +894,28 @@ impl<A: RepoApi + WorkspaceApi + Send + Sync + 'static> McpServer<A> {
         Ok(respond(async {
             let cx = self.call_context(&ctx)?;
             self.blame(&cx, args).await
+        })
+        .await)
+    }
+
+    #[tool(
+        name = "graft_search",
+        description = "Search file contents at a snapshot (default `main`) without a clone: a literal or regex `pattern`, optional `paths` prefixes, `globs` and context lines. Paged by `next`; `truncated` means the per-call scan budget was reached and `next` resumes.",
+        annotations(
+            title = "Search",
+            read_only_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn graft_search(
+        &self,
+        Parameters(args): Parameters<SearchArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(respond(async {
+            let cx = self.call_context(&ctx)?;
+            self.search(&cx, args).await
         })
         .await)
     }

@@ -97,6 +97,25 @@ Reads a bounded byte range from one file.
   Continue by passing `next_offset` as `offset` until it is null.
 - Errors: missing paths, invalid offsets, and directories are typed errors.
 
+### `graft_search`
+
+Searches file contents at one snapshot without a clone or workspace. Needs
+only `repo:<r>:read`.
+
+- Arguments: required `repo` and `pattern`; optional `at` (an id or ref,
+  default `main`), `regex` (Rust regex syntax; default a literal),
+  `ignore_case`, `paths` (prefixes), `globs` (`*.rs`; a glob holding `/`
+  matches the full path), `context` (0-10 lines), `limit` (1-200 matches,
+  default 50), and `cursor`.
+- Result: `matches` (each `path`, 1-based `line`, `text`, `before`, `after`;
+  lines are capped at 512 bytes), `next`, `truncated`, `files_scanned` and
+  `files_skipped` (binary or over 1 MiB). Each call reads at most 20,000
+  files and 64 MiB; `truncated: true` means it stopped on that budget, and
+  `next` resumes it. Keep paging with `cursor` while `next` is set.
+- Errors: an empty or invalid pattern, glob or cursor is `invalid_change`.
+  The same search is `GET /v1/repos/<r>/search` on the server and
+  `g grep` on the command line.
+
 ### `graft_ls`
 
 Lists a directory at a snapshot.
