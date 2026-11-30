@@ -5,6 +5,18 @@ are `v*` tags on `main`; while graft is 0.x, behaviour may still change between
 releases (see [Stability](docs/guide/stability.md)). Entries are assembled at
 release time from the fragments in [`changes/`](changes/README.md).
 
+## 0.1.3 — 2026-11-30
+
+- graft-server: a revoked token is now refused on every call, reads included (gRPC, the `/v1` JSON facade and MCP), from its next request, with no restart. Before this, the `jti` denylist was checked only on writes, so `admin token revoke` reported success while the token kept reading until it expired (WI-4987).
+
+- search: find code on the server without a clone. `g grep <pattern> [--at REV] [--path P] [--glob G] [-E] [-i] [--context N] [--json]` (also `graft api search`), the MCP `graft_search` tool, the JSON facade `GET /v1/repos/<r>/search` and the `Search` RPC search one snapshot with a literal or regex pattern, path prefixes, file-name globs and context lines. Needs only `repo:<r>:read`. Results are paged; each call reads at most 20,000 files and 64 MiB (`truncated` plus `next` resume it), skips binary files and files over 1 MiB, and caps returned lines at 512 bytes.
+
+- graft-engine, graft-mirror: a repository that was just created and bound to a mirror now imports with the `mirror` token alone. For a line its row follows that does not exist yet, the mirror may upload objects, import changesets and create the followed-line marker, then the line, all under its lease. It still cannot touch a line that exists without a marker, a line its row does not follow, or a repository with no enabled row. Before, the first upload was refused (`needs repo:<name>:write`) and the repository never imported.
+- graft-mirror: a followed line created by an earlier import with a different database is adopted when re-importing the upstream history reproduces its tip, instead of stopping the line as `graft-moved`.
+
+- graft-mirror: a followed line stopped by an earlier follower (for example `graft-moved`) is re-evaluated once each time the follower starts, instead of being held quietly for as long as upstream does not move. A stop whose cause has been fixed by a release or a rebuilt database now clears itself without a purge; a stop that still holds is reported again, then held as before.
+
+
 ## 0.1.2 — 2026-11-26
 
 - Release builds are Linux-only (x86_64 and aarch64 musl) until hosted macOS runners are available; No macOS binary in v0.1.2: GitHub-hosted macOS runners are unavailable; tracked in WI-4800.
