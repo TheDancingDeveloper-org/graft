@@ -124,6 +124,7 @@ async fn the_service_serves_tools_over_loopback_http() {
             "graft_resolve",
             "graft_revert",
             "graft_review_queue",
+            "graft_search",
             "graft_show",
             "graft_status",
             "graft_sync",

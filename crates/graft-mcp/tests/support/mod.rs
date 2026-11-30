@@ -569,6 +569,32 @@ impl RepoApi for Fake {
         })
     }
 
+    /// A literal substring scan of the fixture files, unpaged: enough to
+    /// show the tool passes its arguments and renders the answer.
+    async fn search(&self, _: &CallContext, req: Search) -> ApiResult<SearchResult> {
+        self.check_at(req.at)?;
+        let mut out = SearchResult::default();
+        for (path, spec) in &self.files {
+            if !req.paths.is_empty() && !req.paths.iter().any(|p| path.starts_with(p.as_str())) {
+                continue;
+            }
+            out.files_scanned += 1;
+            let text = String::from_utf8_lossy(&spec.data);
+            for (i, line) in text.lines().enumerate() {
+                if line.contains(&req.pattern) {
+                    out.matches.push(SearchMatch {
+                        path: RepoPath::new(path).unwrap(),
+                        line: i as u32 + 1,
+                        text: line.to_owned(),
+                        before: vec![],
+                        after: vec![],
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn blame(&self, _: &CallContext, req: Blame) -> ApiResult<BlameResult> {
         self.check_at(req.at)?;
         let spec = self.file(&req.path)?;

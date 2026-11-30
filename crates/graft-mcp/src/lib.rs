@@ -94,6 +94,12 @@ pub const TOOLS: &[ToolSpec] = &[
         bound: ToolBound::Paginated,
     },
     ToolSpec {
+        name: "graft_search",
+        description: "Search file contents at a snapshot (literal or regex), paged.",
+        read_only: true,
+        bound: ToolBound::Paginated,
+    },
+    ToolSpec {
         name: "graft_read",
         description: "Read a file at a changeset.",
         read_only: true,
