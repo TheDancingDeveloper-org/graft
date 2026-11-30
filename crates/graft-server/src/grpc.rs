@@ -699,6 +699,21 @@ impl pb::repo_service_server::RepoService for Services {
         )
     }
 
+    async fn search(
+        &self,
+        request: Request<pb::SearchRequest>,
+    ) -> Result<Response<pb::SearchResult>, Status> {
+        unary!(
+            self,
+            request,
+            "Search",
+            false,
+            Search,
+            |e, cx, req| e.search(&cx, req).await,
+            pb::SearchResult::from
+        )
+    }
+
     async fn stat(&self, request: Request<pb::PathAt>) -> Result<Response<pb::EntryView>, Status> {
         unary!(
             self,

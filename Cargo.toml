@@ -55,6 +55,7 @@ graft-testkit = { path = "crates/graft-testkit" }
 http = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 imara-diff = "0.2"
+regex = "1"
 insta = { version = "1.49", features = ["json"] }
 jsonschema = { version = "0.58", default-features = false }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }

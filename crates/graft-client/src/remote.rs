@@ -497,6 +497,11 @@ impl RepoApi for Remote {
         LineMergePage::try_from(r).map_err(wire_error)
     }
 
+    async fn search(&self, cx: &CallContext, req: Search) -> ApiResult<SearchResult> {
+        let r = unary!(self, cx, repo, search, pb::SearchRequest::from(req));
+        SearchResult::try_from(r).map_err(wire_error)
+    }
+
     async fn stat(&self, cx: &CallContext, req: PathAt) -> ApiResult<EntryView> {
         let r = unary!(self, cx, repo, stat, pb::PathAt::from(req));
         EntryView::try_from(r).map_err(wire_error)

@@ -23,6 +23,7 @@ graft-model.workspace = true
 graft-proto.workspace = true
 graft-store.workspace = true
 imara-diff.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

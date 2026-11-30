@@ -236,6 +236,20 @@ pub trait RepoApi: Send + Sync {
         let _ = (cx, req);
         async { Err(crate::ApiError::unimplemented("GetLineConfig")) }
     }
+    /// Lines matching a pattern in one snapshot, bounded per call
+    /// (WI-4982). Needs read scope. The default answers `Unavailable`.
+    fn search(
+        &self,
+        cx: &CallContext,
+        req: Search,
+    ) -> impl Future<Output = ApiResult<SearchResult>> + Send {
+        let _ = (cx, req);
+        async {
+            Err(crate::ApiError::Unavailable {
+                retry_after_ms: 60_000,
+            })
+        }
+    }
     /// Read the journal (long-poll page).
     fn watch(
         &self,
@@ -300,6 +314,7 @@ macro_rules! forward_repo_api {
             get_land_checks($crate::types::GetLandChecks) -> $crate::types::LandCheckPage;
             review_queue($crate::types::ReviewQueue) -> $crate::types::ReviewQueuePage;
             get_line_config($crate::types::GetLineConfig) -> $crate::types::LineConfig;
+            search($crate::types::Search) -> $crate::types::SearchResult;
             watch($crate::types::Watch) -> $crate::types::JournalPage;
         }
     };
