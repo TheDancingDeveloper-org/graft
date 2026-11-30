@@ -1998,11 +1998,17 @@ compact format) and carry: `sub`, principal `kind`, `session` (`ses_…` when th
 - `objects:read`
 
 Verification is local and needs no store lookup. Revocation is by short
-expiry, plus a `jti` denylist in the MetaStore checked on every call, reads
-and writes alike (gRPC, the JSON facade and MCP). The denylist is read on
-every request, never cached, so a revoked token's next request is refused
-with `Unauthenticated`, with no restart. A denylist that cannot be read
-refuses the call as `Unavailable`.
+expiry, plus a `jti` denylist in the MetaStore checked on every call to the
+server, reads and writes alike (gRPC, the JSON facade and MCP). The denylist
+is read on every request, never cached, so a revoked token's next request to
+the server is refused with `Unauthenticated`, with no restart. A denylist
+that cannot be read refuses the call as `Unavailable`.
+
+Two paths are excluded until the token expires. A node (§12.2) verifies
+tokens locally and holds no denylist, so a revoked token still reads objects
+already in that node's cache; a cache miss is forwarded to the server and
+refused there. A `Watch` stream checks the denylist when it opens, not on
+each page. Short token lifetimes bound both.
 
 `RevokeToken { token }` adds a live token of this server to the denylist, as
 `graft-server admin token revoke` does on the host. Over the API:

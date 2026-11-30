@@ -84,6 +84,9 @@ pub struct FakeState {
     pub extra: Vec<(Vec<u8>, Vec<u8>)>,
     /// How long `GetObjects` takes.
     pub delay: Duration,
+    /// Refuse every `GetObjects` as `Unauthenticated`, as the server does
+    /// for a revoked token.
+    pub revoked: bool,
 }
 
 pub type Fake = Arc<Mutex<FakeState>>;
@@ -100,7 +103,13 @@ impl pb::object_service_server::ObjectService for FakeObjects {
         request: Request<pb::GetObjectsRequest>,
     ) -> Result<Response<Self::GetObjectsStream>, Status> {
         let req = request.into_inner();
-        let delay = self.0.lock().unwrap().delay;
+        let (delay, revoked) = {
+            let state = self.0.lock().unwrap();
+            (state.delay, state.revoked)
+        };
+        if revoked {
+            return Err(Status::from(graft_proto::ApiError::Unauthenticated));
+        }
         tokio::time::sleep(delay).await;
         let mut page = pb::Objects::default();
         let mut state = self.0.lock().unwrap();
