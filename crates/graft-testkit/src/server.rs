@@ -611,6 +611,15 @@ impl<A: ObjectApi + RepoApi + 'static> RepoService for Svc<A> {
         })
     }
 
+    async fn search(
+        &self,
+        req: Request<pb::SearchRequest>,
+    ) -> Result<Response<pb::SearchResult>, Status> {
+        unary!(self, req, "Search", Search, search, |r| {
+            pb::SearchResult::from(r)
+        })
+    }
+
     async fn stat(&self, req: Request<pb::PathAt>) -> Result<Response<pb::EntryView>, Status> {
         unary!(self, req, "Stat", PathAt, stat, |r| pb::EntryView::from(r))
     }

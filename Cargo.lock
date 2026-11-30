@@ -2006,6 +2006,7 @@ dependencies = [
  "graft-testkit",
  "imara-diff",
  "proptest",
+ "regex",
  "rusqlite",
 ]
 
