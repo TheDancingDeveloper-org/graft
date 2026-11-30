@@ -4,7 +4,7 @@
 use graft_proto::api::RepoApi;
 use graft_proto::types::{Page, Search};
 
-use crate::cli::{GrepArgs, Global};
+use crate::cli::{Global, GrepArgs};
 use crate::conn::{call_context, connect, default_rev, repo_path, runtime, working_copy_info};
 use crate::error::Failure;
 use crate::render::{print_json, search};
