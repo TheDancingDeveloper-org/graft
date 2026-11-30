@@ -21,6 +21,7 @@ Generated from `graft --help`. Hidden commands are left out.
 - [`graft blame`](#blame)
 - [`graft cat`](#cat)
 - [`graft ls`](#ls)
+- [`graft grep`](#grep)
 - [`graft sparse`](#sparse)
 - [`graft sparse list`](#sparse-list)
 - [`graft sparse add`](#sparse-add)
@@ -441,6 +442,70 @@ Options:
       --server <NAME>      Named server in the user config. Its endpoint and token file are used; the token is never an argument
   -C, --directory <DIR>    Run as if started in this directory, like `git -C`
   -h, --help               Print help
+```
+
+## `graft grep`
+
+```text
+Search file contents at a changeset on the server, without a clone
+
+Works outside a working copy with --repo and --token-file. The server bounds each call; when it stops on its scan budget the output says so and --cursor resumes.
+
+Usage: graft grep [OPTIONS] <PATTERN>
+
+Arguments:
+  <PATTERN>
+          The pattern: a literal unless --regex (-E) is given
+
+Options:
+      --at <REV>
+          The snapshot (default: the working copy's base, else `main`)
+
+      --json
+          Print stable JSON; its schema is published with the release
+
+      --endpoint <URL>
+          Where to send requests: `http://host:port`, `https://…`, or `unix:/path`
+
+      --path <PREFIX>
+          Only under this path prefix (repeatable)
+
+  -g, --glob <GLOB>
+          Only files whose name matches this glob, e.g. `*.rs`; a glob with `/` matches the full path (repeatable)
+
+      --repo <NAME>
+          Repository name (default: the working copy's)
+
+  -E, --regex
+          Treat the pattern as a regular expression (Rust regex syntax)
+
+      --token-file <PATH>
+          File holding the bearer token for API calls. When this is absent, `GRAFT_TOKEN` or the file named by `GRAFT_TOKEN_FILE` supplies it. A token is never taken from an argument
+
+  -i, --ignore-case
+          Match case-insensitively
+
+      --server <NAME>
+          Named server in the user config. Its endpoint and token file are used; the token is never an argument
+
+  -C, --directory <DIR>
+          Run as if started in this directory, like `git -C`
+
+      --context <N>
+          Lines of context around each match (at most 10)
+          
+          [default: 0]
+
+      --limit <LIMIT>
+          Matches per page
+          
+          [default: 100]
+
+      --cursor <TOKEN>
+          Resume token from a previous page
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `graft sparse`
