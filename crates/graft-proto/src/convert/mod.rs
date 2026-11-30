@@ -841,6 +841,99 @@ impl TryFrom<pb::Entries> for Entries {
     }
 }
 
+// ---- code search -----------------------------------------------------------
+
+impl From<Search> for pb::SearchRequest {
+    fn from(r: Search) -> Self {
+        pb::SearchRequest {
+            repo: r.repo,
+            at: cb(r.at),
+            pattern: r.pattern,
+            regex: r.regex,
+            ignore_case: r.ignore_case,
+            paths: ps(r.paths),
+            globs: r.globs,
+            context: r.context,
+            page: Some(r.page.into()),
+        }
+    }
+}
+
+impl TryFrom<pb::SearchRequest> for Search {
+    type Error = WireError;
+    fn try_from(r: pb::SearchRequest) -> R<Self> {
+        Ok(Search {
+            repo: r.repo,
+            at: cid(r.at, "at")?,
+            pattern: r.pattern,
+            regex: r.regex,
+            ignore_case: r.ignore_case,
+            paths: r
+                .paths
+                .into_iter()
+                .map(|p| path(p, "paths"))
+                .collect::<R<_>>()?,
+            globs: r.globs,
+            context: r.context,
+            page: page_from(r.page),
+        })
+    }
+}
+
+impl From<SearchMatch> for pb::SearchMatch {
+    fn from(m: SearchMatch) -> Self {
+        pb::SearchMatch {
+            path: m.path.as_str().to_owned(),
+            line: m.line,
+            text: m.text,
+            before: m.before,
+            after: m.after,
+        }
+    }
+}
+
+impl TryFrom<pb::SearchMatch> for SearchMatch {
+    type Error = WireError;
+    fn try_from(m: pb::SearchMatch) -> R<Self> {
+        Ok(SearchMatch {
+            path: path(m.path, "path")?,
+            line: m.line,
+            text: m.text,
+            before: m.before,
+            after: m.after,
+        })
+    }
+}
+
+impl From<SearchResult> for pb::SearchResult {
+    fn from(r: SearchResult) -> Self {
+        pb::SearchResult {
+            matches: r.matches.into_iter().map(Into::into).collect(),
+            next: r.next,
+            truncated: r.truncated,
+            files_scanned: r.files_scanned,
+            files_skipped: r.files_skipped,
+        }
+    }
+}
+
+impl TryFrom<pb::SearchResult> for SearchResult {
+    type Error = WireError;
+    fn try_from(r: pb::SearchResult) -> R<Self> {
+        Ok(SearchResult {
+            matches: r
+                .matches
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<R<_>>()?,
+            next: r.next,
+            truncated: r.truncated,
+            files_scanned: r.files_scanned,
+            files_skipped: r.files_skipped,
+        })
+    }
+}
+
 // ---- history --------------------------------------------------------------
 
 impl From<Log> for pb::LogRequest {

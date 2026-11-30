@@ -224,6 +224,11 @@ impl RepoApi for McpApi {
             .line_merges(&c, req)
             .await)
     }
+    async fn search(&self, cx: &CallContext, req: Search) -> ApiResult<SearchResult> {
+        via!(self, "Search", req.repo, cx, false, |e, c| e
+            .search(&c, req)
+            .await)
+    }
     async fn attest(&self, cx: &CallContext, req: Attest) -> ApiResult<()> {
         via!(self, "Attest", req.repo, cx, true, |e, c| e
             .attest(&c, req)

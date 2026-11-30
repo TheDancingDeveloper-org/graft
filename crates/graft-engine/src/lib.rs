@@ -84,6 +84,7 @@ mod refs;
 mod resolve;
 mod revert;
 mod review_queue;
+pub mod search;
 mod source;
 mod stack;
 mod workspace;
@@ -182,6 +183,11 @@ pub struct EngineConfig {
     pub merge_hops: u32,
     /// Most indexed reads one `MergeBase` spends on merge points (D29, `R`).
     pub merge_reads: u32,
+    /// Files one `Search` call reads before it stops and returns `next`
+    /// (WI-4982).
+    pub search_max_files: u32,
+    /// File bytes one `Search` call reads before it stops.
+    pub search_max_bytes: u64,
 }
 
 impl Default for EngineConfig {
@@ -221,6 +227,8 @@ impl Default for EngineConfig {
             max_sync_paths: 100_000,
             merge_hops: 8,
             merge_reads: 64,
+            search_max_files: search::MAX_FILES_PER_CALL,
+            search_max_bytes: search::MAX_BYTES_PER_CALL,
         }
     }
 }
@@ -416,6 +424,9 @@ where
     }
     async fn line_merges(&self, cx: &CallContext, req: LineMerges) -> ApiResult<LineMergePage> {
         self.do_line_merges(cx, req).await
+    }
+    async fn search(&self, cx: &CallContext, req: Search) -> ApiResult<SearchResult> {
+        self.do_search(cx, req).await
     }
     async fn attest(&self, cx: &CallContext, req: Attest) -> ApiResult<()> {
         self.do_attest(cx, req).await

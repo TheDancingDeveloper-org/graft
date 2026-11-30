@@ -252,6 +252,36 @@ message Entries {
   optional string next = 2;
 }
 
+// ---- code search (WI-4982) -------------------------------------------------
+
+message SearchRequest {
+  string repo = 1;
+  bytes at = 2;
+  string pattern = 3;
+  bool regex = 4;
+  bool ignore_case = 5;
+  repeated string paths = 6;
+  repeated string globs = 7;
+  uint32 context = 8;
+  Page page = 9;
+}
+
+message SearchMatch {
+  string path = 1;
+  uint32 line = 2;
+  string text = 3;
+  repeated string before = 4;
+  repeated string after = 5;
+}
+
+message SearchResult {
+  repeated SearchMatch matches = 1;
+  optional string next = 2;
+  bool truncated = 3;
+  uint32 files_scanned = 4;
+  uint32 files_skipped = 5;
+}
+
 // ---- history --------------------------------------------------------------
 
 message LogRequest {
@@ -1305,6 +1335,7 @@ service RepoService {
   rpc CreateLine(CreateLineRequest) returns (RefView);
   rpc LineMerge(LineMergeRequest) returns (LineMergeOutcome);
   rpc LineMerges(LineMergesRequest) returns (LineMergePage);
+  rpc Search(SearchRequest) returns (SearchResult);
 }
 
 service WorkspaceService {

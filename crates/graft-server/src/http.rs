@@ -23,6 +23,12 @@
 //! | `GET /v1/repos/{repo}/land-checks?line=&from_pos=&limit=&page_token=` | `GetLandChecks` |
 //! | `GET /v1/repos/{repo}/review-queue?line=&since_lsn=&path=&max_lines=&limit=` | `ReviewQueue` |
 //! | `GET /v1/repos/{repo}/line-config?line=` | `GetLineConfig` |
+//! | `GET /v1/repos/{repo}/search?q=&at=&regex=&ignore_case=&path=&glob=&context=&limit=&page_token=` | `Search` |
+//!
+//! `search` takes the pattern in `q`, a literal unless `regex` is set; `at`
+//! is a changeset or ref and defaults to `main`; `path` and `glob` repeat.
+//! It answers `truncated` when it stopped on the per-call scan budget
+//! (`graft_engine::search`), with `next` to resume.
 //!
 //! `log` and `drafts/overlap` page by `page_token`: pass the previous answer's `next`.
 //! Review reads page the same way, except `review-queue`, which resumes with `next_lsn`
@@ -70,6 +76,7 @@ pub(crate) fn facade_router(app: Arc<App>) -> Router {
         .route("/v1/repos/{repo}/land-checks", get(land_checks))
         .route("/v1/repos/{repo}/review-queue", get(review_queue))
         .route("/v1/repos/{repo}/line-config", get(line_config))
+        .route("/v1/repos/{repo}/search", get(search))
         .with_state(app)
 }
 
@@ -944,6 +951,61 @@ async fn line_config(
     }))
 }
 
+async fn search(
+    State(app): State<Arc<App>>,
+    Path(repo): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Answer {
+    let cx = cx(&app, &headers, "Search")?;
+    let q = Query::parse(raw)?;
+    let pattern = q
+        .get("q")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad("q", "required"))?
+        .to_owned();
+    let at_text = q.get("at").filter(|s| !s.is_empty()).unwrap_or("main");
+    let at = at(&app, &cx, &repo, at_text).await?;
+    let req = Search {
+        repo: repo.clone(),
+        at,
+        pattern,
+        regex: q.flag("regex")?,
+        ignore_case: q.flag("ignore_case")?,
+        paths: q.paths()?,
+        globs: q
+            .all("glob")
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        context: q.num("context")?.unwrap_or(0),
+        page: q.page()?,
+    };
+    let result = app
+        .call("Search", &repo, cx, false, move |e, cx| async move {
+            e.search(&cx, req).await
+        })
+        .await?;
+    ok(search_json(&result))
+}
+
+/// The JSON form of a `Search` answer, shared with the MCP tool's shape.
+fn search_json(r: &SearchResult) -> Value {
+    json!({
+        "matches": r.matches.iter().map(|m| json!({
+            "path": m.path.as_str(),
+            "line": m.line,
+            "text": m.text,
+            "before": m.before,
+            "after": m.after,
+        })).collect::<Vec<_>>(),
+        "next": r.next,
+        "truncated": r.truncated,
+        "files_scanned": r.files_scanned,
+        "files_skipped": r.files_skipped,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1081,6 +1143,66 @@ pub(crate) mod tests {
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         server.abort();
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn search_route_matches_pages_and_refuses_bad_input() {
+        let harness = seeded_review_harness().await;
+        let (status, body) = hit(
+            harness.app.clone(),
+            &harness.token,
+            "/v1/repos/graft/search?q=o",
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let hits: Vec<(String, u64)> = body["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["path"].as_str().unwrap().to_owned(),
+                    m["line"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(hits, [("f1".to_owned(), 1), ("f2".to_owned(), 1)]);
+        assert_eq!(body["matches"][1]["text"], "two");
+        assert_eq!(body["truncated"], false);
+        assert_eq!(body["next"], Value::Null);
+
+        let (_, page) = hit(
+            harness.app.clone(),
+            &harness.token,
+            "/v1/repos/graft/search?q=o&at=main&limit=1",
+        )
+        .await;
+        assert_eq!(page["matches"].as_array().unwrap().len(), 1);
+        let next = page["next"].as_str().unwrap().to_owned();
+        let (_, rest) = hit(
+            harness.app.clone(),
+            &harness.token,
+            &format!("/v1/repos/graft/search?q=o&limit=1&page_token={next}"),
+        )
+        .await;
+        assert_eq!(rest["matches"][0]["path"], "f2");
+
+        let (_, filtered) = hit(
+            harness.app.clone(),
+            &harness.token,
+            "/v1/repos/graft/search?q=%5E.w&regex=1&path=f2&glob=f*",
+        )
+        .await;
+        assert_eq!(filtered["matches"][0]["text"], "two");
+
+        for (path, kind) in [
+            ("/v1/repos/graft/search", "invalid_change"),
+            ("/v1/repos/graft/search?q=(&regex=true", "invalid_change"),
+        ] {
+            let (status, body) = hit(harness.app.clone(), &harness.token, path).await;
+            assert_eq!(status, 400, "{path}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{path}: {body}");
+        }
     }
 
     #[tokio::test]

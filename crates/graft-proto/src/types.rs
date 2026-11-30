@@ -296,6 +296,69 @@ pub struct Entries {
     pub next: Option<String>,
 }
 
+// ---- code search (WI-4982) -------------------------------------------------
+
+/// `Search` request: lines matching a pattern in one snapshot.
+///
+/// The scan is bounded per call (see `graft_engine::search` for the caps):
+/// a call that stops on its scan budget sets [`SearchResult::truncated`]
+/// and returns `next`, so the caller resumes rather than the server walking
+/// the whole snapshot at once. Needs `repo:<r>:read`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// Repository.
+    pub repo: String,
+    /// Snapshot.
+    pub at: ChangesetId,
+    /// The pattern: a literal unless `regex` is set.
+    pub pattern: String,
+    /// Treat `pattern` as a regular expression (Rust `regex` syntax).
+    pub regex: bool,
+    /// Match case-insensitively.
+    pub ignore_case: bool,
+    /// Path prefixes to search under; empty is the whole snapshot.
+    pub paths: Vec<RepoPath>,
+    /// File-name globs (`*.rs`, `Cargo.*`); a file matches if any glob
+    /// matches its name, or its full path when the glob holds a `/`.
+    /// Empty matches every file.
+    pub globs: Vec<String>,
+    /// Lines of context before and after each match (capped).
+    pub context: u32,
+    /// Paging: `limit` caps the matches, `token` resumes.
+    pub page: Page,
+}
+
+/// One matching line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchMatch {
+    /// File.
+    pub path: RepoPath,
+    /// 1-based line number.
+    pub line: u32,
+    /// The line, without its terminator (capped, lossy UTF-8).
+    pub text: String,
+    /// Context lines before the match, in order.
+    pub before: Vec<String>,
+    /// Context lines after the match, in order.
+    pub after: Vec<String>,
+}
+
+/// `Search` response.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchResult {
+    /// Matches in path (pre-order) then line order.
+    pub matches: Vec<SearchMatch>,
+    /// Resume token; `None` when the scan is complete.
+    pub next: Option<String>,
+    /// The call stopped on its scan budget (files or bytes), not the match
+    /// limit; `next` resumes it.
+    pub truncated: bool,
+    /// Files read by this call.
+    pub files_scanned: u32,
+    /// Files skipped as binary or over the size cap.
+    pub files_skipped: u32,
+}
+
 // ---- history --------------------------------------------------------------
 
 /// `Log` request.
