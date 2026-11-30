@@ -1,6 +1,5 @@
 ---
 source: crates/graft-cli/tests/cli.rs
-assertion_line: 607
 expression: value
 ---
 [
@@ -143,6 +142,13 @@ expression: value
     "excluded": null,
     "op": "attest",
     "raw": false
+  },
+  {
+    "api": "RepoApi",
+    "command": "grep",
+    "excluded": null,
+    "op": "search",
+    "raw": true
   },
   {
     "api": "RepoApi",
