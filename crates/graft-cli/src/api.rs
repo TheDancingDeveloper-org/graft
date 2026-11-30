@@ -444,9 +444,7 @@ async fn call(conn: &Conn, cx: &CallContext, name: &str, input: Value) -> Result
             Ok(render::blame(at, &text, &result))
         }
         "search" => {
-            let at = conn
-                .resolve(cx, i.at.as_deref().unwrap_or("main"))
-                .await?;
+            let at = conn.resolve(cx, i.at.as_deref().unwrap_or("main")).await?;
             let result = api
                 .search(
                     cx,
