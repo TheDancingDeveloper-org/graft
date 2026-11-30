@@ -81,6 +81,7 @@ fn help_is_public_facing_for_every_command() {
         &["blame"],
         &["cat"],
         &["ls"],
+        &["grep"],
         &["sparse"],
         &["sparse", "list"],
         &["sparse", "add"],
@@ -554,6 +555,30 @@ fn ls_lists_direct_children_and_descendants() {
 }
 
 #[test]
+fn grep_prints_matches_and_json() {
+    let s = serve();
+    let out = run_on(&s, &["grep", "fn"]).success();
+    assert_eq!(
+        text(out.get_output()),
+        "src/lib.rs:1:fn a() {}\nsrc/lib.rs:2:fn b() {}\n"
+    );
+
+    let out = run_on(&s, &["grep", "--context", "1", "fn b", "--path", "src"]).success();
+    assert_eq!(
+        text(out.get_output()),
+        "src/lib.rs-1-fn a() {}\nsrc/lib.rs:2:fn b() {}\n"
+    );
+
+    let out = run_on(&s, &["--json", "grep", "read", "--path", "docs"]).success();
+    let value = json_out(out.get_output());
+    assert_valid("grep", &value);
+    assert_eq!(value["matches"][0]["path"], json!("docs/guide.md"));
+    assert_eq!(value["matches"][0]["line"], json!(1));
+    assert_eq!(value["truncated"], json!(false));
+    assert_eq!(value["next"], json!(null));
+}
+
+#[test]
 fn sparse_lists_adds_and_removes_prefixes() {
     let s = serve();
     let dir = scratch();
@@ -616,7 +641,7 @@ fn api_lists_every_operation_and_how_it_is_surfaced() {
     assert_valid("api-list", &value);
     assert_no_internal_references(&["api", "--list"], &value.to_string());
     insta::assert_json_snapshot!("api_list_json", value);
-    assert_eq!(value.as_array().map(Vec::len), Some(33));
+    assert_eq!(value.as_array().map(Vec::len), Some(34));
 }
 
 #[test]
@@ -838,7 +863,7 @@ fn every_schema_file_compiles() {
         count += 1;
     }
     assert_eq!(
-        count, 33,
+        count, 34,
         "one schema per command, plus error, api-list, line-list, line-merge, line-merges, tag-list and workspace-list"
     );
 }

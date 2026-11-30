@@ -99,6 +99,12 @@ pub(crate) enum Command {
     Cat(CatArgs),
     /// List a directory at a changeset
     Ls(LsArgs),
+    /// Search file contents at a changeset on the server, without a clone
+    ///
+    /// Works outside a working copy with --repo and --token-file. The
+    /// server bounds each call; when it stops on its scan budget the output
+    /// says so and --cursor resumes.
+    Grep(GrepArgs),
     /// List, add or remove the slice's path prefixes
     Sparse(SparseArgs),
     /// Upload the slice's changes and create a draft on the server
@@ -454,6 +460,37 @@ pub(crate) struct LsArgs {
     #[arg(long, short = 'R')]
     pub(crate) recursive: bool,
     /// Entries per page
+    #[arg(long, default_value_t = PAGE_DEFAULT)]
+    pub(crate) limit: u32,
+    /// Resume token from a previous page
+    #[arg(long, value_name = "TOKEN")]
+    pub(crate) cursor: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GrepArgs {
+    /// The pattern: a literal unless --regex (-E) is given
+    pub(crate) pattern: String,
+    /// The snapshot (default: the working copy's base, else `main`)
+    #[arg(long, value_name = "REV")]
+    pub(crate) at: Option<String>,
+    /// Only under this path prefix (repeatable)
+    #[arg(long = "path", value_name = "PREFIX")]
+    pub(crate) paths: Vec<String>,
+    /// Only files whose name matches this glob, e.g. `*.rs`; a glob with
+    /// `/` matches the full path (repeatable)
+    #[arg(long = "glob", short = 'g', value_name = "GLOB")]
+    pub(crate) globs: Vec<String>,
+    /// Treat the pattern as a regular expression (Rust regex syntax)
+    #[arg(long, short = 'E')]
+    pub(crate) regex: bool,
+    /// Match case-insensitively
+    #[arg(long, short = 'i')]
+    pub(crate) ignore_case: bool,
+    /// Lines of context around each match (at most 10)
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub(crate) context: u32,
+    /// Matches per page
     #[arg(long, default_value_t = PAGE_DEFAULT)]
     pub(crate) limit: u32,
     /// Resume token from a previous page
