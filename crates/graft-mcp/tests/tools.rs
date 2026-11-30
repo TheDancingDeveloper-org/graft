@@ -284,6 +284,33 @@ async fn blame_a_file_by_line_window() {
 }
 
 #[tokio::test]
+async fn search_returns_matching_lines() {
+    let client = connect(Fake::with_files()).await;
+    let result = call(
+        &client,
+        "graft_search",
+        json!({"repo": "r", "pattern": "pub", "paths": ["src"]}),
+    )
+    .await;
+    let body = structured(&result);
+    let hits: Vec<(String, u64)> = body["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["path"].as_str().unwrap().to_owned(),
+                m["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|(p, _)| p.starts_with("src")), "{hits:?}");
+    assert_eq!(body["truncated"], false);
+    assert!(body["next"].is_null());
+}
+
+#[tokio::test]
 async fn conflict_markers_are_clipped_and_pages_shrink_to_the_cap() {
     use graft_mcp::CONFLICT_MARKERS_MAX_BYTES;
     let client = connect(Fake::with_conflicts(1, CONFLICT_MARKERS_MAX_BYTES + 100)).await;
@@ -428,6 +455,7 @@ async fn every_registered_tool_result_fits_and_an_oversized_status_is_typed() {
             "graft_read",
             json!({"repo": "r", "path": "src/lib.rs", "at": "main"}),
         ),
+        ("graft_search", json!({"repo": "r", "pattern": "pub"})),
         ("graft_ls", json!({"repo": "r", "at": "main"})),
         ("graft_upstream", json!({"repo": "r"})),
         (
