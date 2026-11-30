@@ -183,8 +183,8 @@ pub struct EngineConfig {
     pub merge_hops: u32,
     /// Most indexed reads one `MergeBase` spends on merge points (D29, `R`).
     pub merge_reads: u32,
-    /// Files one `Search` call reads before it stops and returns `next`
-    /// (WI-4982).
+    /// Tree entries (files and subtrees) one `Search` call visits before it
+    /// stops and returns `next` (WI-4982).
     pub search_max_files: u32,
     /// File bytes one `Search` call reads before it stops.
     pub search_max_bytes: u64,

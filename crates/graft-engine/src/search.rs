@@ -5,12 +5,14 @@
 //! pre-order walk as a recursive `ListTree`, restricted to the requested
 //! path prefixes, and each call is bounded:
 //!
-//! - at most [`MAX_FILES_PER_CALL`] files read and [`MAX_BYTES_PER_CALL`]
-//!   bytes of file content (the defaults of `EngineConfig::search_max_files`
-//!   and `search_max_bytes`); a call that reaches either stops, sets
-//!   `truncated` and returns a `next` token to resume after the last file;
-//! - files over [`MAX_FILE_BYTES`], and files whose first
-//!   [`BINARY_SNIFF`] bytes hold a NUL, are skipped (`files_skipped`);
+//! - at most [`MAX_FILES_PER_CALL`] tree entries (files, symlinks, submodules
+//!   and subtrees) visited and [`MAX_BYTES_PER_CALL`] bytes of file content
+//!   read (the defaults of `EngineConfig::search_max_files` and
+//!   `search_max_bytes`); a call that reaches either stops, sets `truncated`
+//!   and returns a `next` token to resume;
+//! - files over [`MAX_FILE_BYTES`] (checked from the frame header before
+//!   decompression), and files whose first [`BINARY_SNIFF`] bytes hold a NUL,
+//!   are skipped (`files_skipped`);
 //! - at most the page limit of matches (the engine's page cap); a page
 //!   that fills mid-file resumes at the next line of that file;
 //! - a pattern of at most [`MAX_PATTERN`] bytes, compiled with a bounded
@@ -32,7 +34,8 @@ use crate::access::Need;
 use crate::source::Trees;
 use crate::{Engine, errors};
 
-/// Default files read per call before it stops and hands back `next`.
+/// Default tree entries (files and subtrees) visited per call before it stops
+/// and hands back `next`.
 pub const MAX_FILES_PER_CALL: u32 = 20_000;
 /// Default bytes of file content read per call before it stops.
 pub const MAX_BYTES_PER_CALL: u64 = 64 << 20;
@@ -179,6 +182,9 @@ struct Frame {
 struct Scan {
     matches: Vec<SearchMatch>,
     limit: usize,
+    /// Tree entries (files, symlinks, submodules and subtrees) visited at or
+    /// after the resume cursor in this call.
+    visited: u32,
     files: u32,
     bytes: u64,
     skipped: u32,
@@ -186,7 +192,37 @@ struct Scan {
     stop: Option<(Cursor, bool)>,
 }
 
+/// First entry in `entries` that could be at or after `after` in pre-order.
+///
+/// `Tree::entries` is sorted by name bytes, so seeking along strict ancestors
+/// of `after` skips earlier siblings in O(log n) without scanning them.
+fn seek_index(dir: Option<&RepoPath>, entries: &[TreeEntry], after: Option<&Cursor>) -> usize {
+    let Some(a) = after else {
+        return 0;
+    };
+    let target = match dir {
+        None => a.path.as_str().split('/').next(),
+        Some(d) if a.path.starts_with(d) && a.path != *d => {
+            a.path.as_str()[d.as_str().len() + 1..].split('/').next()
+        }
+        Some(_) => None,
+    };
+    let Some(comp) = target else {
+        return 0;
+    };
+    entries.partition_point(|e| e.name.as_bytes() < comp.as_bytes())
+}
+
+fn is_strict_ancestor(path: &RepoPath, after: Option<&Cursor>) -> bool {
+    after.is_some_and(|a| preorder(path, &a.path) == Ordering::Less && a.path.starts_with(path))
+}
+
 impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
+    fn budget_exhausted(&self, scan: &Scan) -> bool {
+        scan.visited >= self.config.search_max_files.max(1)
+            || scan.bytes >= self.config.search_max_bytes.max(1)
+    }
+
     pub(crate) async fn do_search(
         &self,
         cx: &CallContext,
@@ -209,6 +245,7 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
         let mut scan = Scan {
             matches: Vec::new(),
             limit: self.page_size(req.page.limit) as usize,
+            visited: 0,
             files: 0,
             bytes: 0,
             skipped: 0,
@@ -238,6 +275,13 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
                     }),
             };
             let Some(start) = start else { continue };
+            if let Some(p) = &prefix
+                && !is_strict_ancestor(p, after.as_ref())
+                && self.budget_exhausted(&scan)
+            {
+                scan.stop = Some((resume_before(p.clone(), 0), true));
+                break;
+            }
             self.walk(
                 repo,
                 &trees,
@@ -291,10 +335,12 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
                 return Ok(());
             }
         };
+        let tree = trees.tree(dir).await.map_err(errors::source)?;
+        let next = seek_index(prefix.as_ref(), &tree.entries, after);
         let mut stack = vec![Frame {
             path: prefix,
-            tree: trees.tree(dir).await.map_err(errors::source)?,
-            next: 0,
+            tree,
+            next,
         }];
         while let Some(top) = stack.last_mut() {
             let Some(e) = top.tree.entries.get(top.next).cloned() else {
@@ -308,13 +354,28 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
             }
             .map_err(|err| errors::path(&e.name, err))?;
             if e.kind.is_tree() {
-                // Skip a subtree wholly before the resume point unread.
                 if let Some(a) = after
                     && preorder(&path, &a.path) == Ordering::Less
-                    && !a.path.starts_with(&path)
                 {
+                    // Skip a subtree wholly before the resume point unread;
+                    // descend through strict ancestors without charging the
+                    // budget so deep cursors always make forward progress.
+                    if a.path.starts_with(&path) {
+                        let tree = trees.tree(TreeId(e.id)).await.map_err(errors::source)?;
+                        let next = seek_index(Some(&path), &tree.entries, after);
+                        stack.push(Frame {
+                            path: Some(path),
+                            tree,
+                            next,
+                        });
+                    }
                     continue;
                 }
+                if self.budget_exhausted(scan) {
+                    scan.stop = Some((resume_before(path, 0), true));
+                    return Ok(());
+                }
+                scan.visited += 1;
                 let tree = trees.tree(TreeId(e.id)).await.map_err(errors::source)?;
                 stack.push(Frame {
                     path: Some(path),
@@ -345,10 +406,6 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
         context: usize,
         scan: &mut Scan,
     ) -> Result<(), ApiError> {
-        if e.kind == graft_model::EntryKind::Submodule || e.kind == graft_model::EntryKind::Symlink
-        {
-            return Ok(());
-        }
         let mut skip_lines = 0u32;
         if let Some(a) = after {
             match preorder(&path, &a.path) {
@@ -360,6 +417,15 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
                 Ordering::Greater => {}
             }
         }
+        if self.budget_exhausted(scan) {
+            scan.stop = Some((resume_before(path, skip_lines), true));
+            return Ok(());
+        }
+        scan.visited += 1;
+        if e.kind == graft_model::EntryKind::Submodule || e.kind == graft_model::EntryKind::Symlink
+        {
+            return Ok(());
+        }
         if !globs.is_empty() {
             let name = path.name();
             let hit = globs.iter().any(|g| {
@@ -370,16 +436,19 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
                 return Ok(());
             }
         }
-        if scan.files >= self.config.search_max_files.max(1)
-            || scan.bytes >= self.config.search_max_bytes.max(1)
-        {
-            scan.stop = Some((resume_before(path, skip_lines), true));
-            return Ok(());
-        }
-        let data = self
-            .payload(repo, e.id, ObjectKind::Blob)
+        let data = match self
+            .payload_bounded(repo, e.id, ObjectKind::Blob, MAX_FILE_BYTES)
             .await?
-            .ok_or(ApiError::MissingObjects { ids: vec![e.id] })?;
+            .ok_or(ApiError::MissingObjects { ids: vec![e.id] })?
+        {
+            Ok(data) => data,
+            Err(len) => {
+                scan.files += 1;
+                scan.bytes += len;
+                scan.skipped += 1;
+                return Ok(());
+            }
+        };
         scan.files += 1;
         scan.bytes += data.len() as u64;
         if data.len() > MAX_FILE_BYTES || data[..data.len().min(BINARY_SNIFF)].contains(&0) {

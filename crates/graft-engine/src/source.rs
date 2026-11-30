@@ -166,4 +166,42 @@ impl<M: MetaStore, O: ObjectStore> Engine<M, O> {
             .map(Some)
             .ok_or(ApiError::CorruptObject { id })
     }
+
+    /// Like [`Self::payload`], but checks the frame header's declared
+    /// uncompressed length before copying or decompressing the body. When it
+    /// exceeds `max_bytes`, returns `Ok(Some(Err(uncompressed_len)))`.
+    pub(crate) async fn payload_bounded(
+        &self,
+        repo: RepoId,
+        id: ObjectId,
+        kind: ObjectKind,
+        max_bytes: usize,
+    ) -> Result<Option<Result<Vec<u8>, u64>>, ApiError> {
+        let Some(bytes) = self.objects.get(repo, id).await.map_err(errors::store)? else {
+            return Ok(None);
+        };
+        if bytes.len() >= graft_proto::frame::HEADER_LEN
+            && &bytes[..4] == graft_proto::frame::MAGIC
+            && bytes[4] == kind.letter() as u8
+            && matches!(bytes[5], 0 | 1)
+        {
+            let mut len = [0u8; 8];
+            len.copy_from_slice(&bytes[6..graft_proto::frame::HEADER_LEN]);
+            let uncompressed_len = u64::from_be_bytes(len);
+            let raw_ok = bytes[5] != 0
+                || (bytes.len() - graft_proto::frame::HEADER_LEN) as u64 == uncompressed_len;
+            if raw_ok
+                && uncompressed_len <= graft_proto::frame::MAX_FRAME_PAYLOAD
+                && uncompressed_len > max_bytes as u64
+            {
+                return Ok(Some(Err(uncompressed_len)));
+            }
+        }
+        Frame::from_bytes(&bytes)
+            .ok()
+            .filter(|f| f.kind == kind)
+            .and_then(|f| f.decode_verified(id).ok())
+            .map(|p| Some(Ok(p)))
+            .ok_or(ApiError::CorruptObject { id })
+    }
 }
