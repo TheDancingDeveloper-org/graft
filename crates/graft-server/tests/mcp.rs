@@ -363,7 +363,7 @@ async fn mcp_refuses_an_oversized_body_from_an_authenticated_caller() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_refuses_writes_by_a_revoked_token_and_still_serves_its_reads() {
+async fn mcp_refuses_reads_and_writes_by_a_revoked_token() {
     let site = Site::new("server-mcp-revoke", "");
     let admin = site.mint(&["repo:r:admin"]);
     let target = site.mint_as("ses_target", &["repo:r:write"], 3600);
@@ -403,30 +403,29 @@ async fn mcp_refuses_writes_by_a_revoked_token_and_still_serves_its_reads() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Refused on the next write, in the same MCP session, as on gRPC.
-    let (failed, refused) = session.call(
-        "graft_commit",
-        json!({
-            "repo": "r", "workspace": ws, "message": "after revocation",
-            "files": [{"path": "README.md", "content": "revoked\n"}],
-        }),
-    );
-    assert!(failed);
-    assert_eq!(refused["kind"], "unauthenticated", "{refused}");
-    let (failed, refused) = session.call(
-        "graft_workspace",
-        json!({"repo": "r", "action": "open", "line": "main"}),
-    );
-    assert!(failed);
-    assert_eq!(refused["kind"], "unauthenticated", "{refused}");
-
-    // Reads are not on the denylist's path, as on gRPC.
-    let (failed, file) = session.call(
-        "graft_read",
-        json!({"repo": "r", "at": "main", "path": "README.md"}),
-    );
-    assert!(!failed, "{file}");
-    assert_eq!(file["content"], "hello\n");
+    // Refused on the next request, read or write, in the same MCP session,
+    // as on gRPC (WI-4987): the transport refuses before any tool runs.
+    for (tool, args) in [
+        (
+            "graft_commit",
+            json!({
+                "repo": "r", "workspace": ws, "message": "after revocation",
+                "files": [{"path": "README.md", "content": "revoked\n"}],
+            }),
+        ),
+        (
+            "graft_read",
+            json!({"repo": "r", "at": "main", "path": "README.md"}),
+        ),
+    ] {
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}
+        });
+        let (status, _, body) = post(session.addr, Some(&session.id), Some(&target), &request);
+        assert_eq!(status, 401, "{tool}: {body}");
+        assert!(body.contains("unauthenticated"), "{tool}: {body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
