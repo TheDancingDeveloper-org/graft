@@ -230,3 +230,159 @@ fn search_budget_truncates_and_resumes() {
     assert_eq!(got, ["a", "b", "c"]);
     assert_eq!(truncated, 2);
 }
+
+/// Glob-rejected files, symlinks and subtrees all count against the per-call
+/// budget, so an unmatched glob cannot walk a whole snapshot in one call, and
+/// resuming across truncated pages still finds later matches losslessly.
+#[test]
+fn search_unmatched_glob_and_subtrees_respect_budget() {
+    let f = memory_with(EngineConfig {
+        search_max_files: 3,
+        ..EngineConfig::default()
+    });
+    let repo = Repo::new(&f, "glob-budget");
+    let blob_id = repo.upload(&[b"needle\n"])[0];
+    let sym_id = repo.upload(&[b"target"])[0];
+    let changes = vec![
+        graft_model::Change::Put {
+            path: p("a/f0.txt"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+        graft_model::Change::Put {
+            path: p("a/f1.txt"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+        graft_model::Change::Put {
+            path: p("b/sub/f2.txt"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+        graft_model::Change::Put {
+            path: p("b/sub/link"),
+            kind: graft_model::EntryKind::Symlink,
+            id: sym_id,
+        },
+        graft_model::Change::Put {
+            path: p("c/f3.txt"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+        graft_model::Change::Put {
+            path: p("d/f4.txt"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+        graft_model::Change::Put {
+            path: p("z/hit.rs"),
+            kind: graft_model::EntryKind::File,
+            id: blob_id,
+        },
+    ];
+    let at = block_on(
+        repo.e()
+            .create_changeset(&repo.cx, commit_req(&repo.name, vec![], changes)),
+    )
+    .expect("commit")
+    .id;
+
+    // 1. A glob that matches nothing still hits the budget and pages cleanly.
+    let mut token = None;
+    let mut truncated_pages = 0u32;
+    let mut calls = 0u32;
+    loop {
+        let mut r = req(&repo.name, at, "needle");
+        r.globs = vec!["*.nomatch".to_owned()];
+        r.page.token = token;
+        let page = block_on(repo.e().search(&repo.cx, r)).expect("page");
+        assert!(page.matches.is_empty());
+        assert_eq!(page.files_scanned, 0);
+        if page.truncated {
+            assert!(page.next.is_some());
+            truncated_pages += 1;
+        }
+        calls += 1;
+        assert!(calls < 20, "unmatched glob walk must make progress");
+        token = page.next;
+        if token.is_none() {
+            break;
+        }
+    }
+    assert!(
+        truncated_pages >= 2,
+        "expected budget truncation over >3 entries/subtrees, got {truncated_pages}"
+    );
+
+    // 2. A glob matching only a late file still finds it across truncated pages.
+    let mut token = None;
+    let mut got = Vec::new();
+    let mut truncated_pages = 0u32;
+    let mut calls = 0u32;
+    loop {
+        let mut r = req(&repo.name, at, "needle");
+        r.globs = vec!["*.rs".to_owned()];
+        r.page.token = token;
+        let page = block_on(repo.e().search(&repo.cx, r)).expect("page");
+        truncated_pages += u32::from(page.truncated);
+        got.extend(page.matches.into_iter().map(|m| m.path.to_string()));
+        calls += 1;
+        assert!(calls < 20, "filtered search must make progress");
+        token = page.next;
+        if token.is_none() {
+            break;
+        }
+    }
+    assert!(truncated_pages >= 2);
+    assert_eq!(got, ["z/hit.rs"]);
+
+    // 3. Even with budget 1, resuming through nested subtrees makes strict progress.
+    let f1 = memory_with(EngineConfig {
+        search_max_files: 1,
+        ..EngineConfig::default()
+    });
+    let repo1 = Repo::new(&f1, "deep-budget-1");
+    let at1 = repo1
+        .commit(
+            vec![],
+            &[
+                ("d1/d2/d3/a.txt", b"needle\n"),
+                ("d1/d2/d3/b.rs", b"needle\n"),
+            ],
+            &[],
+        )
+        .id;
+    let mut token = None;
+    let mut got = Vec::new();
+    let mut calls = 0u32;
+    loop {
+        let mut r = req(&repo1.name, at1, "needle");
+        r.globs = vec!["*.rs".to_owned()];
+        r.page.token = token;
+        let page = block_on(repo1.e().search(&repo1.cx, r)).expect("page");
+        got.extend(page.matches.into_iter().map(|m| m.path.to_string()));
+        calls += 1;
+        assert!(calls < 20, "nested budget-1 walk must make progress");
+        token = page.next;
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(got, ["d1/d2/d3/b.rs"]);
+}
+
+/// Blobs larger than `MAX_FILE_BYTES` are skipped from the frame header before
+/// decompression.
+#[test]
+fn search_skips_oversized_blob() {
+    let f = memory();
+    let repo = Repo::new(&f, "oversized");
+    let big = vec![b'x'; graft_engine::search::MAX_FILE_BYTES + 1];
+    let at = repo
+        .commit(vec![], &[("big.txt", &big), ("small.txt", b"x\n")], &[])
+        .id;
+    let r = block_on(repo.e().search(&repo.cx, req(&repo.name, at, "x"))).expect("search");
+    assert_eq!(hits(&r), [("small.txt".to_owned(), 1)]);
+    assert_eq!(r.files_skipped, 1);
+    assert_eq!(r.files_scanned, 2);
+}
