@@ -216,7 +216,7 @@ impl App {
         self
     }
 
-    /// Refuses a write by a revoked token. A denylist that cannot be read
+    /// Refuses a revoked token. A denylist that cannot be read
     /// refuses too: the server does not know the token is still good.
     pub(crate) async fn check_not_revoked(&self, jti: &str) -> Result<(), ApiError> {
         let deny = self.denylist.clone();
@@ -322,6 +322,30 @@ impl App {
         header: impl Fn(&str) -> Option<&'a str>,
         grpc: bool,
     ) -> Result<Caller, ApiError> {
+        let caller = self.authenticate_unrevoked(header, grpc)?;
+        // Every call, read or write, checks the denylist (WI-4987). It is
+        // read on each request, never cached, so a revoke on the host takes
+        // effect on the token's next request. One primary-key lookup.
+        match self.denylist.is_revoked(&caller.jti) {
+            Ok(false) => Ok(caller),
+            Ok(true) => Err(ApiError::Unauthenticated),
+            Err(_) => {
+                tracing::error!("denylist unreadable; refusing the call");
+                Err(ApiError::Unavailable {
+                    retry_after_ms: 1_000,
+                })
+            }
+        }
+    }
+
+    /// [`App::authenticate`] without the denylist, for `RevokeToken` only:
+    /// it checks the denylist itself so a revoked caller's refusal is
+    /// audited.
+    pub(crate) fn authenticate_unrevoked<'a>(
+        &self,
+        header: impl Fn(&str) -> Option<&'a str>,
+        grpc: bool,
+    ) -> Result<Caller, ApiError> {
         if grpc {
             PROTOCOL_VERSION.accept(header(graft_proto::VERSION_HEADER))?;
         }
@@ -350,8 +374,8 @@ impl App {
     }
 
     /// Runs one engine call for `op` on its own task, inside a request span,
-    /// recording its latency and outcome. Writes check the token against
-    /// the denylist and pass the free-space floor first.
+    /// recording its latency and outcome. `authenticate` has already
+    /// refused a revoked token; writes pass the free-space floor first.
     pub(crate) async fn call<T, F, Fut>(
         &self,
         op: &'static str,
@@ -376,11 +400,10 @@ impl App {
             tier = "server",
         );
         let started = Instant::now();
-        let jti = caller.jti.clone();
         let mut cx = caller.cx;
         let result = async {
+            // `authenticate` already refused a revoked token.
             if write {
-                self.check_not_revoked(&jti).await?;
                 self.admission.check_write(self.telemetry.metrics())?;
             }
             // A `repos:admin` creator administers its repository (D41).

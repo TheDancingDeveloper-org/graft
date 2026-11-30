@@ -132,7 +132,7 @@ async fn a_minted_token_never_outlives_its_caller() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_revoked_token_is_refused_on_writes_and_stays_revoked_across_restarts() {
+async fn a_revoked_token_is_refused_on_reads_and_writes_and_stays_revoked_across_restarts() {
     let site = Site::new("server-revoke", "");
     let admin = site.mint(&["repo:r:admin"]);
     let target = site.mint_as("ses_target", &["repo:r:write"], 3600);
@@ -149,6 +149,14 @@ async fn a_revoked_token_is_refused_on_writes_and_stays_revoked_across_restarts(
     t.put_blobs("r", &[b"before".to_vec()])
         .await
         .expect("writes before revocation");
+    // Reads work before revocation, on gRPC and on the JSON facade.
+    let e = t
+        .repo
+        .resolve_ref(main_ref())
+        .await
+        .expect_err("no ref yet");
+    assert!(matches!(api(e), ApiError::NotFound { .. }));
+    assert_eq!(server.get("/v1/repos/r/refs", Some(&target)).status, 200);
 
     let out = site.admin_stdin(&["token", "revoke"], &target);
     assert!(
@@ -171,13 +179,25 @@ async fn a_revoked_token_is_refused_on_writes_and_stays_revoked_across_restarts(
         .await
         .expect_err("revoked");
     assert_eq!(api(e), ApiError::Unauthenticated);
-    // Reads are not on the denylist's path.
+    // Reads are refused too, with no restart (WI-4987): on gRPC, on a
+    // fresh connection, and on the JSON facade.
     let e = t
         .repo
         .resolve_ref(main_ref())
         .await
-        .expect_err("no ref yet");
-    assert!(matches!(api(e), ApiError::NotFound { .. }));
+        .expect_err("revoked read");
+    assert_eq!(api(e), ApiError::Unauthenticated);
+    let e = server
+        .clients(Some(&target))
+        .await
+        .repo
+        .resolve_ref(main_ref())
+        .await
+        .expect_err("revoked read, new connection");
+    assert_eq!(api(e), ApiError::Unauthenticated);
+    let r = server.get("/v1/repos/r/refs", Some(&target));
+    assert_eq!(r.status, 401);
+    assert_eq!(r.json()["error"]["kind"], "unauthenticated");
 
     // Another token is unaffected.
     server

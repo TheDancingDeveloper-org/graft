@@ -125,7 +125,7 @@ fn token_mint(config: &ServerConfig, args: &[&str]) -> Result<(), Failure> {
 }
 
 /// `token revoke`: reads a token from stdin (never argv) and refuses it
-/// from now on, for writes. Only its `jti` and expiry are stored. The token
+/// from now on, for reads and writes. Only its `jti` and expiry are stored. The token
 /// must still be live and signed by this server's key, since that is the
 /// only way its `jti` is known.
 fn token_revoke(config: &ServerConfig) -> Result<(), Failure> {

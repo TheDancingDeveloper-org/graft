@@ -1270,7 +1270,14 @@ impl pb::admin_service_server::AdminService for Services {
         request: Request<pb::RevokeTokenRequest>,
     ) -> Result<Response<pb::Empty>, Status> {
         const OP: &str = "RevokeToken";
-        let cx = self.cx(&request, OP)?;
+        let md = request.metadata();
+        let cx = self
+            .app
+            .authenticate_unrevoked(|k| md.get(k).and_then(|v| v.to_str().ok()), true)
+            .map_err(|e| {
+                self.app.refused(OP, &e);
+                Status::from(e)
+            })?;
         let token = request.into_inner().token;
         let audit = |outcome: &str, jti: &str, basis: &str| {
             tracing::info!(
