@@ -414,3 +414,32 @@ async fn large_answers_are_bounded_and_the_rest_deferred() {
     assert_eq!(verified(&objects).len(), 1024);
     assert_eq!(objects.deferred, ids[1024..].to_vec());
 }
+
+/// Design §12.1: the node verifies tokens locally and has no denylist, so
+/// a revoked token still reads objects already in the node's cache until
+/// it expires. A miss goes to the server, which checks the denylist.
+#[tokio::test]
+async fn a_revoked_token_reads_cached_objects_but_misses_are_refused_upstream() {
+    let up = Upstream::start().await;
+    let ids = seed(&up, "r", 4);
+    let dir = tempfile::tempdir().unwrap();
+    let node = NodeRun::start(config(dir.path(), &up.url())).await;
+    let client = node.client(&token(&["repo:r:read"])).await;
+    let warm = client
+        .get_objects(&cx(), get("r", &ids[..2]))
+        .await
+        .unwrap();
+    assert_eq!(verified(&warm).len(), 2);
+    node.settle().await;
+
+    // The server revokes the token.
+    up.state.lock().unwrap().revoked = true;
+
+    let cached = client
+        .get_objects(&cx(), get("r", &ids[..2]))
+        .await
+        .unwrap();
+    assert_eq!(verified(&cached).len(), 2, "cached reads skip the denylist");
+    let miss = client.get_objects(&cx(), get("r", &ids[2..])).await;
+    assert!(matches!(miss, Err(ApiError::Unauthenticated)), "{miss:?}");
+}
