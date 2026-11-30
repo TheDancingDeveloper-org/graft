@@ -12,6 +12,7 @@ pub(crate) mod completions;
 pub(crate) mod config;
 pub(crate) mod diff;
 pub(crate) mod doctor;
+pub(crate) mod grep;
 pub(crate) mod import;
 pub(crate) mod init;
 pub(crate) mod land;

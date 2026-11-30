@@ -21,6 +21,7 @@ Commands:
   blame        Line origins for a file
   cat          Print a file at a changeset
   ls           List a directory at a changeset
+  grep         Search file contents at a changeset on the server, without a clone
   sparse       List, add or remove the slice's path prefixes
   commit       Upload the slice's changes and create a draft on the server
   workspace    Show, list, open, renew or close workspaces

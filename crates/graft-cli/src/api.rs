@@ -15,7 +15,7 @@ use graft_proto::CallContext;
 use graft_proto::api::RepoApi;
 use graft_proto::types::{
     Blame, Diff, GetChangesets, ListRefs, ListTree, Log, Page, Pair, PatchOptions, PathAt,
-    ResolveRef, Watch,
+    ResolveRef, Search, Watch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -94,6 +94,7 @@ pub(crate) const OPS: &[Op] = &[
     op("revert", "RepoApi", Surface::Command("revert"), false),
     op("land", "RepoApi", Surface::Command("land"), false),
     op("attest", "RepoApi", Surface::Command("attest"), false),
+    op("search", "RepoApi", Surface::Command("grep"), true),
     op("watch", "RepoApi", Surface::Command("api"), true),
     op(
         "open_workspace",
@@ -183,6 +184,11 @@ struct Input {
     wait_ms: Option<u32>,
     limit: Option<u32>,
     cursor: Option<String>,
+    pattern: Option<String>,
+    regex: bool,
+    ignore_case: bool,
+    globs: Vec<String>,
+    context: u32,
 }
 
 /// A required field, or a usage error naming it.
@@ -437,6 +443,28 @@ async fn call(conn: &Conn, cx: &CallContext, name: &str, input: Value) -> Result
                 .await?;
             Ok(render::blame(at, &text, &result))
         }
+        "search" => {
+            let at = conn
+                .resolve(cx, i.at.as_deref().unwrap_or("main"))
+                .await?;
+            let result = api
+                .search(
+                    cx,
+                    Search {
+                        repo,
+                        at,
+                        pattern: need(i.pattern.clone(), "pattern")?,
+                        regex: i.regex,
+                        ignore_case: i.ignore_case,
+                        paths: paths_of(&i.paths)?,
+                        globs: i.globs.clone(),
+                        context: i.context,
+                        page: page(&i),
+                    },
+                )
+                .await?;
+            Ok(render::search(at, &result))
+        }
         "watch" => {
             let page = api
                 .watch(
@@ -489,6 +517,7 @@ mod tests {
         "revert",
         "land",
         "attest",
+        "search",
         "watch",
         // WorkspaceApi
         "open_workspace",

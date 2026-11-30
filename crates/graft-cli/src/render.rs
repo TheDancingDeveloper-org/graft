@@ -206,6 +206,25 @@ pub(crate) fn file_content(at: ChangesetId, path: &str, f: &FileContent) -> Valu
 }
 
 /// Line origins for a file at a snapshot. Ranges are 0-based, end exclusive.
+/// A `Search` page, the shape `graft grep --json`, `graft api search`, the
+/// MCP `graft_search` tool and the server's `/v1/repos/<r>/search` share.
+pub(crate) fn search(at: ChangesetId, r: &graft_proto::types::SearchResult) -> Value {
+    json!({
+        "at": at.to_string(),
+        "matches": r.matches.iter().map(|m| json!({
+            "path": m.path.as_str(),
+            "line": m.line,
+            "text": m.text,
+            "before": m.before,
+            "after": m.after,
+        })).collect::<Vec<_>>(),
+        "next": r.next,
+        "truncated": r.truncated,
+        "files_scanned": r.files_scanned,
+        "files_skipped": r.files_skipped,
+    })
+}
+
 pub(crate) fn blame(at: ChangesetId, path: &str, b: &BlameResult) -> Value {
     json!({
         "at": at.to_string(),

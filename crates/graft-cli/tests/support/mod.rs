@@ -329,6 +329,62 @@ impl RepoApi for Fixture {
         self.repo.diff(cx, req).await
     }
 
+    /// A literal substring scan over a recursive listing, unpaged: enough
+    /// for the CLI's plumbing and rendering. The engine's tests cover the
+    /// real search.
+    async fn search(&self, cx: &CallContext, req: Search) -> ApiResult<SearchResult> {
+        let listing = self
+            .list_tree(
+                cx,
+                ListTree {
+                    repo: req.repo.clone(),
+                    at: req.at,
+                    path: None,
+                    recursive: true,
+                    page: Page::default(),
+                },
+            )
+            .await?;
+        let mut out = SearchResult::default();
+        let mut entries = listing.entries;
+        entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+        for e in entries {
+            if e.kind == EntryKind::Tree
+                || (!req.paths.is_empty() && !req.paths.iter().any(|p| e.path.starts_with(p)))
+            {
+                continue;
+            }
+            let file = self
+                .read_file(
+                    cx,
+                    PathAt {
+                        repo: req.repo.clone(),
+                        at: req.at,
+                        path: e.path.clone(),
+                    },
+                )
+                .await?;
+            out.files_scanned += 1;
+            let lines: Vec<String> = String::from_utf8_lossy(&file.data)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let c = req.context as usize;
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains(&req.pattern) {
+                    out.matches.push(SearchMatch {
+                        path: e.path.clone(),
+                        line: i as u32 + 1,
+                        text: line.clone(),
+                        before: lines[i.saturating_sub(c)..i].to_vec(),
+                        after: lines[i + 1..(i + 1 + c).min(lines.len())].to_vec(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn blame(&self, _cx: &CallContext, req: Blame) -> ApiResult<BlameResult> {
         let (_, blob) = self
             .entry(req.at, &req.path)

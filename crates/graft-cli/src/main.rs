@@ -329,6 +329,7 @@ fn dispatch(cli: &Cli) -> Result<(), Failure> {
         Command::Show(args) => cmd::show::run(g, args),
         Command::Blame(args) => cmd::blame::run(g, args),
         Command::Cat(args) => cmd::cat::run(g, args),
+        Command::Grep(args) => cmd::grep::run(g, args),
         Command::Ls(args) => cmd::ls::run(g, args),
         Command::Sparse(args) => cmd::sparse::run(g, args),
         Command::Commit(args) => cmd::commit::run(g, args),
