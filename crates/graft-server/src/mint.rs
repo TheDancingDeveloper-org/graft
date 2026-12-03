@@ -75,7 +75,7 @@ fn check_kind(req: &MintRequest, scope: &Scope) -> Result<(), ApiError> {
     let allowed = if req.kind == PrincipalKind::Mirror {
         mirror_set
     } else {
-        !mirror_set && (operator || !scope.is_mirror_grant())
+        !mirror_set && (operator || !(scope.is_mirror_grant() || scope.is_any_line_land()))
     };
     if allowed {
         Ok(())
@@ -91,8 +91,9 @@ const MAX_FIELD_BYTES: usize = 128;
 
 /// The `MintToken` RPC. The new token is a subset of `caller` on every axis:
 ///
-/// - **Scopes**: `caller` must hold every requested scope (as written; there
-///   are no wildcards, and names and prefixes compare exactly).
+/// - **Scopes**: `caller` must hold every requested scope (a held `*`
+///   repository or land line covers any; otherwise names and prefixes
+///   compare exactly). A `*` land line is never delegated to an agent.
 /// - **Life**: the TTL is at most the server's `max_ttl_s` and the caller's
 ///   remaining life (`caller_exp_s`), so the new token never outlives the
 ///   one that minted it. 0 asks for that maximum.
@@ -671,5 +672,62 @@ mod tests {
         }
         mint_for(&key, &vogt, 4_600, ask(&["repos:admin"], 60), 3600, 1_000)
             .expect("repos:admin delegates");
+    }
+
+    #[test]
+    fn a_service_with_wildcard_lines_mints_for_a_new_repository() {
+        let key = SigningKey::from_seed(&[7; 32]);
+        let vogt = caller(&["repo:*:read", "repo:*:write", "repo:*:land:*"]);
+        let token = mint_for(
+            &key,
+            &vogt,
+            4_600,
+            ask(
+                &[
+                    "repo:email-rs:read",
+                    "repo:email-rs:write",
+                    "repo:email-rs:land:backlog-1",
+                ],
+                60,
+            ),
+            3600,
+            1_000,
+        )
+        .expect("mints for a repository onboarded after the caller");
+        let claims =
+            graft_auth::verify(&key.verifying_key(), &token, 1_000, &NoDenylist).expect("valid");
+        assert_eq!(claims.principal.kind, PrincipalKind::Agent);
+        // The wildcard line itself is never delegated to an agent.
+        for scope in ["repo:*:land:*", "repo:email-rs:land:*"] {
+            assert!(refused(mint_for(
+                &key,
+                &vogt,
+                4_600,
+                ask(&[scope], 60),
+                3600,
+                1_000
+            )));
+        }
+    }
+
+    #[test]
+    fn a_wildcard_line_mints_only_into_the_operator_oversight_or_service_kind() {
+        for scope in ["repo:*:land:*", "repo:a:land:*"] {
+            admin_mint(PrincipalKind::Human, None, &[scope]).expect("operator mints");
+            admin_mint(PrincipalKind::Oversight, None, &[scope]).expect("oversight mints");
+            admin_mint(PrincipalKind::Service, None, &[scope]).expect("the engine mints");
+            for (kind, session) in [
+                (PrincipalKind::Agent, Some("ses_1")),
+                (PrincipalKind::Agent, None),
+                (PrincipalKind::Human, Some("ses_1")),
+                (PrincipalKind::Ci, None),
+                (PrincipalKind::Mirror, None),
+            ] {
+                assert!(
+                    refused(admin_mint(kind, session, &[scope])),
+                    "{scope} into {kind:?} {session:?}"
+                );
+            }
+        }
     }
 }
