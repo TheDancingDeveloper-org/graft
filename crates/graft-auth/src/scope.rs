@@ -15,8 +15,10 @@ use crate::AuthError;
 /// `repo:*:mirror`) `mirror`.
 ///
 /// `<name>` may be `*` ([`ANY_REPO`]): the scope then holds on every
-/// repository, now and later. A scope that is needed always names one
-/// repository.
+/// repository, now and later. A held `land` scope's `<line>` may likewise be
+/// `*` ([`ANY_LINE`]): it then holds on every line. A scope that is needed
+/// always names one repository and one line; a needed `*` is matched only by
+/// a held `*`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// Read a repository: `repo:<name>:read`.
@@ -81,6 +83,9 @@ pub enum Scope {
 /// The repository name that matches every repository in a held scope.
 pub const ANY_REPO: &str = "*";
 
+/// The line name that matches every line in a held `land` scope.
+pub const ANY_LINE: &str = "*";
+
 impl Scope {
     /// Parses the text form.
     pub fn parse(s: &str) -> Result<Self, AuthError> {
@@ -144,6 +149,13 @@ impl Scope {
         matches!(self, Self::MirrorBind | Self::MirrorExport)
     }
 
+    /// Whether this scope lands on every line (`repo:<name>:land:*`): held
+    /// by the operator, an oversight session token or a service, never by
+    /// the `Agent` kind.
+    pub fn is_any_line_land(&self) -> bool {
+        matches!(self, Self::Land { line, .. } if line == ANY_LINE)
+    }
+
     /// Whether holding `self` grants `needed`, for an operation on `path`
     /// (`None` for an operation that is not about one path).
     ///
@@ -153,7 +165,8 @@ impl Scope {
     /// `attest`, `drafts` and `objects:read` are granted only by themselves
     /// (and `attest` and `drafts` by `admin`). `repos:admin`, `mirror:bind`,
     /// `mirror:export` and `mirror` are granted only by themselves: `admin`
-    /// grants none of them. A held `*` repository matches any repository.
+    /// grants none of them. A held `*` repository matches any repository, and a
+    /// held `*` land line matches any line.
     fn grants(&self, needed: &Scope, path: Option<&RepoPath>) -> bool {
         let same = |held: &str, want: &str| held == ANY_REPO || held == want;
         if let Self::Admin { repo } = self {
@@ -184,7 +197,7 @@ impl Scope {
                     repo: want,
                     line: want_line,
                 },
-            ) => same(repo, want) && line == want_line,
+            ) => same(repo, want) && (line == ANY_LINE || line == want_line),
             (Self::Attest { repo }, Self::Attest { repo: want })
             | (Self::Drafts { repo }, Self::Drafts { repo: want }) => same(repo, want),
             _ => false,
@@ -343,5 +356,32 @@ mod tests {
         for needed in ["repo:r:read", "repo:r:write", "repo:r:admin", "repos:admin"] {
             assert!(!holds(&["repo:*:mirror"], needed), "{needed}");
         }
+    }
+
+    #[test]
+    fn a_wildcard_line_lands_on_every_line() {
+        for text in ["repo:*:land:*", "repo:a:land:*"] {
+            let scope = Scope::parse(text).expect(text);
+            assert_eq!(scope.to_string(), text);
+            assert!(scope.is_any_line_land());
+        }
+        assert!(!Scope::parse("repo:*:land:main").unwrap().is_any_line_land());
+        assert!(holds(&["repo:*:land:*"], "repo:email-rs:land:backlog-1"));
+        assert!(holds(&["repo:*:land:*"], "repo:email-rs:read"));
+        assert!(holds(&["repo:a:land:*"], "repo:a:land:dev"));
+        assert!(!holds(&["repo:a:land:*"], "repo:b:land:dev"));
+        for needed in [
+            "repo:a:write",
+            "repo:a:admin",
+            "repo:a:attest",
+            "repo:a:drafts",
+        ] {
+            assert!(!holds(&["repo:*:land:*"], needed), "{needed}");
+        }
+        // A literal line still matches only itself.
+        assert!(!holds(&["repo:*:land:main"], "repo:b:land:dev"));
+        // A needed `*` line is held only by a held `*` line.
+        assert!(!holds(&["repo:a:land:main"], "repo:a:land:*"));
+        assert!(holds(&["repo:a:land:*"], "repo:a:land:*"));
     }
 }

@@ -165,6 +165,7 @@ accepted. Each scope is one of:
 | `repo:<name>:write` | Write any repository path and read the repository. |
 | `repo:<name>:write:<prefix>` | Write only the prefix and its descendants, and read the repository. |
 | `repo:<name>:land:<line>` | Land on one line and read the repository. |
+| `repo:<name>:land:*` | Land on every line and read the repository. Only operator, oversight and service tokens carry it. |
 | `repo:<name>:attest` | Post attestations only; it does not grant read. |
 | `repo:<name>:drafts` | Read other workspaces' open drafts by path only. |
 | `repo:<name>:admin` | Perform all repository operations, including attestations and draft-overlap reads. |

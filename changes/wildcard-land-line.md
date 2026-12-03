@@ -1,0 +1,1 @@
+- auth: a held `repo:<name>:land:*` scope lands on every line, so a service token can mint per-line worker tokens for newly created repositories; only operator, oversight and service tokens may carry it.
