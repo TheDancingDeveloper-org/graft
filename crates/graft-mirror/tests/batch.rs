@@ -57,6 +57,8 @@ struct FakeGitHub {
     foreign_pr: Mutex<Option<(String, usize)>>,
     /// A branch whose PR lookups the forge refuses (a 401), until cleared.
     refuse_lookup: Mutex<Option<String>>,
+    /// The upstream credential `token()` hands out; none by default.
+    token: Mutex<Option<String>>,
 }
 
 impl FakeGitHub {
@@ -70,6 +72,7 @@ impl FakeGitHub {
             race_push: Mutex::new(None),
             foreign_pr: Mutex::new(None),
             refuse_lookup: Mutex::new(None),
+            token: Mutex::new(None),
         }
     }
 
@@ -291,9 +294,12 @@ impl Forge for FakeGitHub {
     }
 
     async fn token(&self) -> Result<SecretToken, ForgeError> {
-        Err(ForgeError::Refused(
-            "a local upstream needs no token".into(),
-        ))
+        match self.token.lock().unwrap().clone() {
+            Some(t) => Ok(SecretToken::new(t).unwrap()),
+            None => Err(ForgeError::Refused(
+                "a local upstream needs no token".into(),
+            )),
+        }
     }
 }
 
@@ -3914,6 +3920,170 @@ mod request_cut {
         let head = support::branch(&w.upstream, "graft/batch-2").unwrap();
         assert!(log.is_export_of(a, GitSha::from_hex(&head).unwrap()));
         assert_eq!(log.calls(), vec![1]);
+    }
+
+    /// A smart-HTTP git server over `root` (git http-backend as CGI) that
+    /// answers 401 unless a request carries Basic `x-access-token:<token>`.
+    /// Returns its port and a count of the requests it let through.
+    fn private_upstream(root: &Path, token: &str) -> (u16, Arc<Mutex<usize>>) {
+        use base64::Engine as _;
+        use std::io::{BufRead, BufReader, Read, Write};
+        let want = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = Arc::new(Mutex::new(0usize));
+        let count = served.clone();
+        let root = root.to_owned();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    continue;
+                }
+                let mut headers = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.trim_end().split_once(':') {
+                        headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
+                    }
+                }
+                let header = |name: &str| {
+                    headers
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| v.clone())
+                };
+                if header("authorization").as_deref() != Some(want.as_str()) {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                *count.lock().unwrap() += 1;
+                let mut body = Vec::new();
+                if let Some(n) = header("content-length").and_then(|n| n.parse().ok()) {
+                    body.resize(n, 0);
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("GET").to_owned();
+                let target = parts.next().unwrap_or("/").to_owned();
+                let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                let mut cgi = std::process::Command::new("git");
+                cgi.arg("http-backend")
+                    .env("GIT_PROJECT_ROOT", &root)
+                    .env("GIT_HTTP_EXPORT_ALL", "1")
+                    .env("REQUEST_METHOD", &method)
+                    .env("PATH_INFO", path)
+                    .env("QUERY_STRING", query)
+                    .env("CONTENT_TYPE", header("content-type").unwrap_or_default())
+                    .env("CONTENT_LENGTH", body.len().to_string())
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped());
+                if let Some(enc) = header("content-encoding") {
+                    cgi.env("HTTP_CONTENT_ENCODING", enc);
+                }
+                let mut child = cgi.spawn().unwrap();
+                child.stdin.take().unwrap().write_all(&body).unwrap();
+                let out = child.wait_with_output().unwrap().stdout;
+                let split = out
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|i| (i, 4))
+                    .or_else(|| out.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2)));
+                let Some((at, gap)) = split else { continue };
+                let head = String::from_utf8_lossy(&out[..at]).into_owned();
+                let mut status = "200 OK".to_owned();
+                let mut reply = String::new();
+                for line in head.lines() {
+                    match line.strip_prefix("Status: ") {
+                        Some(s) => status = s.to_owned(),
+                        None => reply.push_str(&format!("{line}\r\n")),
+                    }
+                }
+                let body = &out[at + gap..];
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\n{reply}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        (port, served)
+    }
+
+    /// WI-5454: the settled check fetches the upstream's base, so for a
+    /// private upstream it needs the credential, as the cut does. Without
+    /// it every check failed `auth_failed` and the batch never settled.
+    #[tokio::test]
+    async fn a_merged_batch_on_a_private_upstream_settles_with_the_credential() {
+        const TOKEN: &str = "ghs_wi5454_fake_token";
+        let w = World::new().await;
+        w.start().await;
+        w.land(&[("a.txt", "a1\n")], "add a", 1).await;
+        w.land(&[("b.txt", "b1\n")], "add b", 2).await;
+        let new = runner(&w).prepare_batch(&cut(6)).await.expect("cut");
+        PullDesk::create(&w.github, &new).await.unwrap();
+        assert!(!runner(&w).batch_settled(&cut(6)).await.unwrap());
+        w.github.rebase_merge(1);
+
+        let (port, served) = private_upstream(w.upstream.parent().unwrap(), TOKEN);
+        let name = w.upstream.file_name().unwrap().to_str().unwrap();
+        let url = format!("http://127.0.0.1:{port}/{name}");
+        let private = || {
+            BatchRunner::new(
+                &w.api,
+                cx(),
+                &w.db,
+                Mirror::new(&w.mirror_dir, &url),
+                &w.github,
+                FollowLine {
+                    branch: "main".to_owned(),
+                    line: "main".to_owned(),
+                },
+                FollowConfig {
+                    start_at: None,
+                    repo: REPO.to_owned(),
+                    lines: vec![FollowLine {
+                        branch: "main".to_owned(),
+                        line: "main".to_owned(),
+                    }],
+                    allow_lossy: Vec::new(),
+                    batch: 256,
+                    interval: POLL_INTERVAL,
+                    tags: None,
+                },
+            )
+        };
+
+        // No credential stored: the request's fault, not an auth failure.
+        let r = private().batch_settled(&cut(6)).await;
+        assert_eq!(r.unwrap_err(), batch_task::NO_CREDENTIAL);
+
+        // A credential the upstream refuses still reads as auth_failed.
+        *w.github.token.lock().unwrap() = Some("ghs_wrong".to_owned());
+        let r = private().batch_settled(&cut(6)).await;
+        assert_eq!(r.unwrap_err(), graft_mirror::service::requests::AUTH_FAILED);
+        assert_eq!(*served.lock().unwrap(), 0);
+
+        // The right one: the fetch goes through and the batch settles.
+        *w.github.token.lock().unwrap() = Some(TOKEN.to_owned());
+        assert!(private().batch_settled(&cut(6)).await.unwrap());
+        assert!(*served.lock().unwrap() > 0, "the upstream was never read");
+        let rec = w.batcher().track().await.unwrap().unwrap();
+        assert_eq!(rec.state, BatchState::Merged);
     }
 
     #[tokio::test]

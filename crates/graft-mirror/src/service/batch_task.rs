@@ -215,6 +215,32 @@ where
     A: AdminApi + ObjectApi + RepoApi + Send + Sync,
     F: Forge,
 {
+    /// The task's mirror with the upstream credential handed to git
+    /// through a [`CredentialPipe`] when the upstream is reached over
+    /// HTTP(S). Every path that reaches the upstream (cut, settle, exclude
+    /// and the settled check) goes through here, so a private upstream is
+    /// never fetched without its credential (WI-5454). The token is never
+    /// logged.
+    async fn credentialed_mirror(&self, req: &pb::MirrorRequest) -> Result<Mirror, RequestFailure> {
+        let mut mirror = self.mirror.clone();
+        let pipe = if mirror.is_http() {
+            let token = self.forge.token().await.map_err(|e| {
+                tracing::warn!(
+                    repo = %req.repo, request = req.id, error = %e,
+                    "mirror request: the upstream credential could not be read"
+                );
+                credential_failure(&e)
+            })?;
+            Some(Arc::new(
+                CredentialPipe::open(token).await.map_err(|e| failure(&e))?,
+            ))
+        } else {
+            None
+        };
+        mirror.set_credential_pipe(pipe);
+        Ok(mirror)
+    }
+
     async fn run_request(
         &self,
         req: &pb::MirrorRequest,
@@ -227,11 +253,12 @@ where
             .ok_or(BAD_REQUEST)?;
         let mut config = BatchConfig::new(req.line.clone(), self.base.clone(), self.follow.clone());
         config.exclude = exclude;
+        let mirror = self.credentialed_mirror(req).await?;
         let mut batcher = Batcher::new(
             self.api,
             self.cx.clone(),
             self.db,
-            self.mirror.clone(),
+            mirror,
             self.forge,
             config,
         )
@@ -278,22 +305,7 @@ where
             .ok_or(BAD_REQUEST)?;
         let mut config = BatchConfig::new(req.line.clone(), self.base.clone(), self.follow.clone());
         config.exclude = exclude;
-        let mut mirror = self.mirror.clone();
-        let pipe = if mirror.is_https() {
-            let token = self.forge.token().await.map_err(|e| {
-                tracing::warn!(
-                    repo = %req.repo, request = req.id, error = %e,
-                    "mirror request: the upstream credential could not be read"
-                );
-                credential_failure(&e)
-            })?;
-            Some(Arc::new(
-                CredentialPipe::open(token).await.map_err(|e| failure(&e))?,
-            ))
-        } else {
-            None
-        };
-        mirror.set_credential_pipe(pipe);
+        let mirror = self.credentialed_mirror(req).await?;
         let mut batcher = Batcher::new(
             self.api,
             self.cx.clone(),
@@ -380,11 +392,12 @@ where
             return Ok(true);
         }
         let config = BatchConfig::new(req.line.clone(), self.base.clone(), self.follow.clone());
+        let mirror = self.credentialed_mirror(req).await?;
         let mut batcher = Batcher::new(
             self.api,
             self.cx.clone(),
             self.db,
-            self.mirror.clone(),
+            mirror,
             self.forge,
             config,
         )
