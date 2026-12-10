@@ -406,6 +406,13 @@ impl Mirror {
         self.upstream.starts_with("https://")
     }
 
+    /// Whether the upstream is reached over HTTPS or plain HTTP, the
+    /// transports a credential helper serves. The service refuses plain
+    /// http; it reaches here only in tests.
+    pub fn is_http(&self) -> bool {
+        self.is_https() || self.upstream.starts_with("http://")
+    }
+
     /// The bare repository's directory.
     pub fn dir(&self) -> &Path {
         &self.dir
