@@ -3778,6 +3778,51 @@ mod request_cut {
         assert_eq!(rec.state, BatchState::Rejected);
     }
 
+    /// WI-5246: `land-pr --method rebase` merges the batch with no merge
+    /// commit and deletes `graft/batch-<n>`. The batch still settles as
+    /// merged, from the PR's merged state and merge commit, and the gone
+    /// head branch is not read as a refused credential.
+    #[tokio::test]
+    async fn a_rebase_merged_batch_with_its_branch_deleted_settles() {
+        let w = World::new().await;
+        w.start().await;
+        let a = w.land(&[("a.txt", "a1\n")], "add a", 1).await;
+        let b = w.land(&[("b.txt", "b1\n")], "add b", 2).await;
+        let new = runner(&w).prepare_batch(&cut(6)).await.expect("cut");
+        PullDesk::create(&w.github, &new).await.unwrap();
+        assert!(!runner(&w).batch_settled(&cut(6)).await.unwrap());
+
+        let merge = w.github.rebase_merge(1);
+        git(
+            &w.upstream,
+            &["update-ref", "-d", &format!("refs/heads/{}", new.head)],
+        );
+        assert_eq!(support::branch(&w.upstream, &new.head), None);
+        let main = git(&w.upstream, &["rev-parse", "refs/heads/main"]);
+        assert_eq!(main.trim(), merge.trim());
+        let parents = git(&w.upstream, &["rev-list", "--parents", "-n", "1", &merge]);
+        assert_eq!(
+            parents.split_whitespace().count(),
+            2,
+            "a rebase merge has one parent, not a merge commit"
+        );
+
+        assert_eq!(runner(&w).batch_settled(&cut(6)).await, Ok(true));
+        let rec = w.batcher().track().await.unwrap().unwrap();
+        assert_eq!(rec.state, BatchState::Merged);
+        assert_eq!(
+            rec.merge_sha.map(|s| s.to_hex()),
+            Some(merge.trim().to_owned())
+        );
+        let merged: Vec<_> =
+            w.db.batch_commits(rec.number)
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.land, c.merged.is_some()))
+                .collect();
+        assert_eq!(merged, [(a, true), (b, true)]);
+    }
+
     #[tokio::test]
     async fn settle_exclude_and_rewind_run_through_the_real_batch_runner() {
         let w = World::new().await;
