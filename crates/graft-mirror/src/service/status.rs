@@ -92,8 +92,26 @@ fn api_error_name(e: &ApiError) -> &'static str {
     }
 }
 
+/// Whether `text` holds the HTTP status `code` as a word of its own: not
+/// part of a hex object id, a port, a path or a longer number. A bare
+/// substring test read any commit id containing "401" or "403" as a refused
+/// credential (WI-5246).
+fn has_status(text: &str, code: &str) -> bool {
+    text.match_indices(code).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + code.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
 /// The failure class of a git network error's text. Only the class leaves
 /// here: the text itself can echo a URL or a credential.
+///
+/// Auth is the upstream refusing the credential: git's own wording, an
+/// HTTP 401 or 403 as a status word, or SSH's `Permission denied
+/// (publickey)`. A local file-system `Permission denied (os error 13)` is
+/// not, nor is a status code inside an object id (WI-5246).
 fn git_class(text: &str) -> (MirrorErrorCode, &'static str) {
     let t = text.to_ascii_lowercase();
     if t.contains("timed out") || t.contains("timeout") {
@@ -101,7 +119,7 @@ fn git_class(text: &str) -> (MirrorErrorCode, &'static str) {
             MirrorErrorCode::Timeout,
             "the upstream did not answer in time",
         )
-    } else if t.contains("429") || t.contains("rate limit") || t.contains("too many requests") {
+    } else if has_status(&t, "429") || t.contains("rate limit") || t.contains("too many requests") {
         (
             MirrorErrorCode::RateLimited,
             "the upstream rate-limited the mirror",
@@ -109,9 +127,9 @@ fn git_class(text: &str) -> (MirrorErrorCode, &'static str) {
     } else if t.contains("authentication")
         || t.contains("could not read username")
         || t.contains("could not read password")
-        || t.contains("401")
-        || t.contains("403")
-        || t.contains("permission denied")
+        || has_status(&t, "401")
+        || has_status(&t, "403")
+        || (t.contains("permission denied") && !t.contains("os error"))
     {
         (
             MirrorErrorCode::AuthFailed,
@@ -119,7 +137,7 @@ fn git_class(text: &str) -> (MirrorErrorCode, &'static str) {
         )
     } else if t.contains("not found")
         || t.contains("does not appear to be a git repository")
-        || t.contains("404")
+        || has_status(&t, "404")
     {
         (
             MirrorErrorCode::NotFound,
@@ -226,6 +244,7 @@ impl StatusWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GitCliError;
 
     fn status(sha: &str, code: MirrorErrorCode, at: i64) -> pb::MirrorStatus {
         pb::MirrorStatus {
@@ -282,6 +301,52 @@ mod tests {
             }))
             .server
         );
+    }
+
+    /// WI-5246: only a refused credential is `auth_failed`. A status code
+    /// inside an object id, a missing ref (the deleted head branch of a
+    /// merged batch) and a local file-system error are not.
+    #[test]
+    fn only_a_refused_credential_is_an_auth_failure() {
+        let auth = |text: &str| is_auth_failure(&MirrorError::Fetch(text.to_owned()));
+        let cli = |text: &str| is_auth_failure(&MirrorError::Cli(GitCliError(text.to_owned())));
+        // Refused credentials, as git and GitHub word them.
+        assert!(auth(
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 401"
+        ));
+        assert!(auth(
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403"
+        ));
+        assert!(auth(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(auth("git@github.com: Permission denied (publickey)."));
+        assert!(is_auth_failure(&MirrorError::Forge(ForgeError::Refused(
+            "status 401: Bad credentials".to_owned()
+        ))));
+        // Not a credential problem.
+        assert!(!cli(
+            "git cat-file failed (Some(128)): fatal: bad object 9a4013c0ffee4010d00d4030beef403aa0000001"
+        ));
+        assert!(!auth(
+            "fatal: couldn't find remote ref refs/heads/graft/batch-1"
+        ));
+        assert!(!cli(
+            "git fetch failed (Some(255)): error: cannot open .git/FETCH_HEAD: Permission denied (os error 13)"
+        ));
+        assert!(!is_auth_failure(&MirrorError::Forge(ForgeError::Refused(
+            "status 404: Not Found".to_owned()
+        ))));
+        let f = classify(&MirrorError::Fetch(
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 404"
+                .to_owned(),
+        ));
+        assert_eq!(f.code, MirrorErrorCode::NotFound);
+        let f = classify(&MirrorError::Cli(GitCliError(
+            "git fetch failed (Some(128)): fatal: bad object 4294030f".to_owned(),
+        )));
+        assert_ne!(f.code, MirrorErrorCode::RateLimited);
+        assert_ne!(f.code, MirrorErrorCode::AuthFailed);
     }
 
     #[test]
