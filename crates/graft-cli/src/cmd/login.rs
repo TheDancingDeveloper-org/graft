@@ -1,6 +1,5 @@
 //! `graft login` and `graft logout`: named server credentials.
 
-use std::fs;
 use std::io::{self, Read};
 
 use graft_client::Remote;
@@ -10,6 +9,7 @@ use graft_proto::types::{ListRefs, Page};
 
 use crate::cli::{Global, LoginArgs, LogoutArgs};
 use crate::config::{self, ServerConfig};
+use crate::conn::{TokenSource, read_token_file};
 use crate::error::Failure;
 use crate::render::print_json;
 
@@ -27,17 +27,7 @@ pub(crate) fn run(g: &Global, args: &LoginArgs) -> Result<(), Failure> {
         .as_deref()
         .ok_or_else(|| Failure::usage("graft login needs --endpoint URL"))?;
     let token = match &g.token_file {
-        Some(path) => fs::read_to_string(path).map_err(|error| {
-            Failure::new(
-                crate::Exit::Failure,
-                "token",
-                format!(
-                    "cannot read the token file {}: {}",
-                    path.display(),
-                    error.kind()
-                ),
-            )
-        })?,
+        Some(path) => read_token_file(path, TokenSource::Flag)?,
         None => {
             let mut token = String::new();
             io::stdin().read_to_string(&mut token)?;

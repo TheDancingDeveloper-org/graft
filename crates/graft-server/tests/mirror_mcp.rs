@@ -128,6 +128,10 @@ async fn a_worker_token_is_refused_mirror_bind_over_mcp() {
     let err = agent.err("graft_mirror_add", add_args(None));
     assert_eq!(err["kind"], "permission_denied");
     assert_eq!(err["scope"], "mirror:bind");
+
+    let cut_err = agent.err("graft_batch_cut", json!({"repo": "r", "line": "main"}));
+    assert_eq!(cut_err["kind"], "permission_denied");
+    assert_eq!(cut_err["scope"], "repo:r:admin or mirror:export");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
