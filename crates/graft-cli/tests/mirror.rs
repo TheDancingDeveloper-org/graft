@@ -531,3 +531,119 @@ fn mark_followed_without_changeset_uses_a_single_line_mirrors_last_changeset() {
     assert!(marked.status.success(), "{}", printed(&marked));
     assert_eq!(json(&marked)["target"], target.to_string());
 }
+
+#[test]
+fn batch_cut_distinguishes_missing_scope_from_missing_token_file() {
+    let site = Site::start();
+    let admin = site.mint("admin", "agent", &["repos:admin"]);
+    let made = site.run(&admin, &["repo", "create", "r"], None);
+    assert!(made.status.success(), "{}", printed(&made));
+
+    // A worker token has read/write/land, neither mirror:export nor repo:r:admin.
+    let worker = site.mint(
+        "worker",
+        "agent",
+        &["repo:r:read", "repo:r:write", "repo:r:land:main"],
+    );
+    let refused = site.run(
+        &worker,
+        &["repo", "batch", "cut", "r", "--line", "main"],
+        None,
+    );
+    assert_eq!(refused.status.code(), Some(6), "{}", printed(&refused));
+    let text = printed(&refused);
+    assert!(
+        text.contains("repo:r:admin or mirror:export"),
+        "human error should name both scopes: {text}"
+    );
+    assert!(
+        text.contains("oversight"),
+        "human error should explain oversight-kind token: {text}"
+    );
+
+    let refused_json = site.run(
+        &worker,
+        &["--json", "repo", "batch", "cut", "r", "--line", "main"],
+        None,
+    );
+    assert_eq!(
+        refused_json.status.code(),
+        Some(6),
+        "{}",
+        printed(&refused_json)
+    );
+    let err: Value = serde_json::from_slice(&refused_json.stdout).expect("json error");
+    assert_eq!(err["error"]["kind"], "permission_denied");
+    assert_eq!(err["error"]["mirror_grant"], true);
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("repo:r:admin or mirror:export"),
+        "{err}"
+    );
+
+    // An oversight-kind token holding mirror:export cuts without repo:r:admin.
+    let oversight = site.mint("ov", "oversight", &["mirror:export"]);
+    let cut = site.run(
+        &oversight,
+        &["--json", "repo", "batch", "cut", "r", "--line", "main"],
+        None,
+    );
+    assert!(cut.status.success(), "{}", printed(&cut));
+    assert_eq!(json(&cut)["request"]["kind"], "cut_batch");
+
+    // A missing GRAFT_TOKEN_FILE gives a clear diagnostic pointing to token
+    // refresh/oversight promotion and the batch cut scopes (never "entity not found").
+    let missing = site.path().join("rotated-session.token");
+    let missing_out = graft(site.path())
+        .arg("--endpoint")
+        .arg(&site.endpoint)
+        .args(["repo", "batch", "cut", "r", "--line", "main"])
+        .env("GRAFT_TOKEN_FILE", &missing)
+        .output()
+        .expect("missing token file output");
+    assert_eq!(
+        missing_out.status.code(),
+        Some(1),
+        "{}",
+        printed(&missing_out)
+    );
+    let missing_text = printed(&missing_out);
+    assert!(
+        missing_text.contains("cannot read the token file"),
+        "{missing_text}"
+    );
+    assert!(
+        missing_text.contains("from GRAFT_TOKEN_FILE") && missing_text.contains("not found"),
+        "{missing_text}"
+    );
+    assert!(!missing_text.contains("entity not found"), "{missing_text}");
+    assert!(
+        missing_text.contains("refresh or re-issue") && missing_text.contains("oversight"),
+        "{missing_text}"
+    );
+    assert!(
+        missing_text.contains("mirror:export") && missing_text.contains("repo:r:admin"),
+        "{missing_text}"
+    );
+
+    let missing_json_out = graft(site.path())
+        .arg("--endpoint")
+        .arg(&site.endpoint)
+        .args(["--json", "repo", "batch", "cut", "r", "--line", "main"])
+        .env("GRAFT_TOKEN_FILE", &missing)
+        .output()
+        .expect("missing token file json output");
+    assert_eq!(
+        missing_json_out.status.code(),
+        Some(1),
+        "{}",
+        printed(&missing_json_out)
+    );
+    let missing_err: Value =
+        serde_json::from_slice(&missing_json_out.stdout).expect("missing token json");
+    assert_eq!(missing_err["error"]["kind"], "token");
+    assert_eq!(missing_err["error"]["source"], "env");
+    assert_eq!(missing_err["error"]["reason"], "not_found");
+}

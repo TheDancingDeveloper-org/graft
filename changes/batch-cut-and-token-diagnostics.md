@@ -1,0 +1,2 @@
+- server, cli, mcp: `CutBatch` permission denials now name both accepted grants (`repo:<repo>:admin or mirror:export`) instead of only `repo:<repo>:admin`, and `graft repo batch cut` adds guidance explaining oversight/operator `mirror:export` vs `repo:<repo>:admin`.
+- cli: missing or empty token-file errors now report which source (`--token-file`, `GRAFT_TOKEN_FILE`, or a named server configuration) pointed to the file, say `not found` instead of `entity not found`, and suggest refreshing or re-issuing the session token or running `graft login`.

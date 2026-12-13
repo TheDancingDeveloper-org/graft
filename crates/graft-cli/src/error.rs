@@ -64,6 +64,16 @@ impl Failure {
         self.kind
     }
 
+    #[cfg(test)]
+    pub(crate) fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detail(&self) -> &Map<String, Value> {
+        &self.detail
+    }
+
     /// A usage error (exit 2).
     pub(crate) fn usage(message: impl Into<String>) -> Self {
         Self::new(Exit::Usage, "usage", message)

@@ -63,7 +63,10 @@ pub(crate) fn run(g: &Global, args: &RepoArgs) -> Result<(), Failure> {
             })
         }
         RepoAction::Batch { action } => runtime()?.block_on(async {
-            let client = mirror_client(g).await?;
+            let client = match mirror_client(g).await {
+                Ok(client) => client,
+                Err(failure) => return Err(annotate_batch_token_failure(failure, action)),
+            };
             batch(g, &client, action).await
         }),
     }
@@ -106,11 +109,34 @@ fn read_credential(path: Option<&Path>, stdin: bool) -> Result<Vec<u8>, Failure>
     Ok(raw)
 }
 
+/// Adds the scope requirement when a `repo batch` command failed before
+/// connecting because its token file was missing or empty.
+fn annotate_batch_token_failure(failure: Failure, action: &BatchAction) -> Failure {
+    if failure.kind() != "token" {
+        return failure;
+    }
+    match action {
+        BatchAction::Cut { name, .. } => failure.with_note(format!(
+            "`graft repo batch cut` needs a token with `mirror:export` (oversight or operator) or `repo:{name}:admin`"
+        )),
+        BatchAction::Cancel { .. } => failure.with_note(
+            "`graft repo batch cancel` needs a token with `mirror:bind` (oversight or operator)",
+        ),
+        BatchAction::Status { .. } | BatchAction::List { .. } => failure,
+    }
+}
+
+fn mentions_mirror_grant(scope: &str) -> bool {
+    scope
+        .split_whitespace()
+        .any(|part| part == "mirror:bind" || part == "mirror:export")
+}
+
 /// A refusal, with a note when it is for a mirror grant.
 fn refused(e: ApiError) -> Failure {
     let mirror_grant = matches!(
         &e,
-        ApiError::PermissionDenied { scope, .. } if scope.starts_with("mirror:")
+        ApiError::PermissionDenied { scope, .. } if mentions_mirror_grant(scope)
     );
     let failure = Failure::from(e);
     if mirror_grant {
@@ -120,6 +146,23 @@ fn refused(e: ApiError) -> Failure {
     } else {
         failure
     }
+}
+
+/// A refusal on `batch cut`: explains both accepted grants (`mirror:export` on
+/// an oversight-kind or operator token, or `repo:<repo>:admin`), even against
+/// an older server whose refusal named only `repo:<repo>:admin`.
+fn refused_batch_cut(e: ApiError, repo: &str) -> Failure {
+    if matches!(&e, ApiError::PermissionDenied { .. }) {
+        return Failure::from(e)
+            .with_detail("mirror_grant", true.into())
+            .with_note(format!(
+                "cutting a batch needs `mirror:export` (held by an oversight-kind or operator token) or `repo:{repo}:admin`"
+            ))
+            .with_note(
+                "worker/agent tokens hold neither grant; run from an oversight session or refresh/re-issue the token with `mirror:export` or `repo:admin`",
+            );
+    }
+    refused(e)
 }
 
 fn lines(follow: &[String], export: &[String]) -> Result<Vec<pb::MirrorLine>, Failure> {
@@ -464,7 +507,7 @@ async fn batch(g: &Global, client: &MirrorClient, action: &BatchAction) -> Resul
             };
             let r = with_retry(|| client.cut_batch(&cx, req.clone()))
                 .await
-                .map_err(|e| retryable(refused(e), &req.client_request_id))?;
+                .map_err(|e| retryable(refused_batch_cut(e, name), &req.client_request_id))?;
             print_request(g, "batch requested", &r)
         }
         BatchAction::Status { name, line } => {
@@ -690,5 +733,72 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    #[test]
+    fn mentions_mirror_grant_detects_single_and_compound_scopes() {
+        assert!(mentions_mirror_grant("mirror:bind"));
+        assert!(mentions_mirror_grant("mirror:export"));
+        assert!(mentions_mirror_grant("repo:r:admin or mirror:export"));
+        assert!(!mentions_mirror_grant("repo:r:admin"));
+        assert!(!mentions_mirror_grant("repo:r:mirror"));
+    }
+
+    #[test]
+    fn refused_batch_cut_explains_both_grants_for_new_and_legacy_servers() {
+        for scope in [
+            "repo:nzbvault:admin or mirror:export",
+            "repo:nzbvault:admin",
+        ] {
+            let failure = refused_batch_cut(
+                ApiError::PermissionDenied {
+                    scope: scope.into(),
+                    path: None,
+                },
+                "nzbvault",
+            );
+            assert_eq!(failure.detail()["mirror_grant"], json!(true));
+            assert!(
+                failure
+                    .notes()
+                    .iter()
+                    .any(|n| n.contains("mirror:export") && n.contains("repo:nzbvault:admin")),
+                "{scope}: {:?}",
+                failure.notes()
+            );
+            assert!(
+                failure
+                    .notes()
+                    .iter()
+                    .any(|n| n.contains("oversight") && n.contains("refresh/re-issue")),
+                "{scope}: {:?}",
+                failure.notes()
+            );
+        }
+    }
+
+    #[test]
+    fn annotate_batch_token_failure_names_required_scopes_for_cut_only() {
+        let cut = BatchAction::Cut {
+            name: "nzbvault".into(),
+            line: "backlog-2".into(),
+            base: None,
+            exclude: Vec::new(),
+            request_id: None,
+        };
+        let token_err = Failure::new(crate::Exit::Failure, "token", "missing");
+        let annotated = annotate_batch_token_failure(token_err, &cut);
+        assert!(
+            annotated
+                .notes()
+                .iter()
+                .any(|n| n.contains("mirror:export") && n.contains("repo:nzbvault:admin")),
+            "{:?}",
+            annotated.notes()
+        );
+
+        let non_token = Failure::new(crate::Exit::Failure, "config", "bad config");
+        let untouched = annotate_batch_token_failure(non_token, &cut);
+        assert!(untouched.notes().is_empty());
     }
 }

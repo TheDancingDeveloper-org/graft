@@ -1041,7 +1041,7 @@ impl<A: RepoApi + WorkspaceApi + Send + Sync + 'static> McpServer<A> {
 
     #[tool(
         name = "graft_batch_cut",
-        description = "Request a batch PR of a line's lands. A retry with the same client_request_id returns the same request. Needs the repository's admin.",
+        description = "Request a batch PR of a line's lands. A retry with the same client_request_id returns the same request. Needs the repository's admin or mirror:export (the server operator or an oversight-kind token).",
         annotations(
             title = "Cut batch",
             read_only_hint = false,

@@ -758,7 +758,8 @@ async fn grants_and_fields_are_checked_at_the_boundary() {
     let reader = who("dev", &["repo:r:read"]);
     assert!(matches!(
         cut_batch(&s, &reader, 0, cut("main", "k1")).await,
-        Err(ApiError::PermissionDenied { .. })
+        Err(ApiError::PermissionDenied { ref scope, path: None })
+            if scope == "repo:r:admin or mirror:export"
     ));
     rejected(
         cut_batch(&s, &admin(), 0, cut("main", "")).await,
@@ -812,9 +813,10 @@ async fn an_oversight_export_grant_cuts_a_batch(s: &impl MetaStore) {
     assert!(
         matches!(
             cut_batch(s, &worker, 0, cut("main", "k2")).await,
-            Err(ApiError::PermissionDenied { .. })
+            Err(ApiError::PermissionDenied { ref scope, path: None })
+                if scope == "repo:r:admin or mirror:export"
         ),
-        "a worker must not cut"
+        "a worker must not cut and the refusal names both accepted grants"
     );
 }
 

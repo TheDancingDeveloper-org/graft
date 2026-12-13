@@ -492,7 +492,7 @@ pub(crate) async fn cut_batch<M: MetaStore>(
     now_ms: i64,
     req: pb::CutBatchRequest,
 ) -> Result<pb::MirrorRequest, ApiError> {
-    any_of(
+    if any_of(
         p,
         &[
             Scope::Admin {
@@ -500,7 +500,14 @@ pub(crate) async fn cut_batch<M: MetaStore>(
             },
             Scope::MirrorExport,
         ],
-    )?;
+    )
+    .is_err()
+    {
+        return Err(ApiError::PermissionDenied {
+            scope: format!("repo:{}:admin or mirror:export", req.repo),
+            path: None,
+        });
+    }
     // The service always cuts at the base line's tip, so a chosen base is
     // refused here, before a request row records a predictable failure.
     if req.base.is_some() {

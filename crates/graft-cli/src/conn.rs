@@ -320,9 +320,11 @@ fn resolve_settings_from_sources(
     let token = match token_override {
         Some(token) => Some(token),
         None => server
-            .as_ref()
-            .and(named)
-            .map(|server| token_from_file(&server.token_file))
+            .as_deref()
+            .zip(named)
+            .map(|(name, server)| {
+                token_from_file_with_source(&server.token_file, TokenSource::Server(name))
+            })
             .transpose()?,
     };
     Ok(ResolvedSettings {
@@ -376,6 +378,36 @@ pub(crate) fn read_token(g: &Global) -> Result<Option<String>, Failure> {
     )
 }
 
+/// Where a token file path came from, so read failures can explain what
+/// pointed at the file and how to refresh or replace it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TokenSource<'a> {
+    /// `--token-file <PATH>` on the command line.
+    Flag,
+    /// `GRAFT_TOKEN_FILE` in the environment.
+    Env,
+    /// A named server's saved `token_file` in user configuration.
+    Server(&'a str),
+}
+
+impl TokenSource<'_> {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Env => "env",
+            Self::Server(_) => "server_config",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Flag => "from --token-file".to_owned(),
+            Self::Env => format!("from {TOKEN_FILE_ENV}"),
+            Self::Server(name) => format!("configured for server {name}"),
+        }
+    }
+}
+
 /// [`read_token`] with its environment already read, so precedence is
 /// testable without touching the process environment.
 fn read_token_from(
@@ -384,38 +416,101 @@ fn read_token_from(
     env_file: Option<&str>,
 ) -> Result<Option<String>, Failure> {
     if let Some(path) = flag {
-        return token_from_file(path).map(Some);
+        return token_from_file_with_source(path, TokenSource::Flag).map(Some);
     }
     if let Some(token) = env_token.map(str::trim).filter(|token| !token.is_empty()) {
         return Ok(Some(token.to_owned()));
     }
     match env_file.map(str::trim).filter(|path| !path.is_empty()) {
-        Some(path) => token_from_file(Path::new(path)).map(Some),
+        Some(path) => token_from_file_with_source(Path::new(path), TokenSource::Env).map(Some),
         None => Ok(None),
     }
 }
 
-pub(crate) fn token_from_file(path: &Path) -> Result<String, Failure> {
-    let text = fs::read_to_string(path).map_err(|e| {
-        Failure::new(
+/// Reads the raw text of a token file, producing a typed diagnostic naming the
+/// source and recovery path when the file is missing or unreadable.
+pub(crate) fn read_token_file(path: &Path, source: TokenSource<'_>) -> Result<String, Failure> {
+    fs::read_to_string(path).map_err(|e| {
+        let missing = e.kind() == std::io::ErrorKind::NotFound;
+        let reason_text = if missing {
+            "not found".to_owned()
+        } else {
+            e.kind().to_string()
+        };
+        let mut failure = Failure::new(
             crate::Exit::Failure,
             "token",
             format!(
-                "cannot read the token file {}: {}",
+                "cannot read the token file {} ({}): {reason_text}",
                 path.display(),
-                e.kind()
+                source.label(),
             ),
         )
-    })?;
+        .with_detail("source", source.key().into())
+        .with_detail(
+            "reason",
+            if missing { "not_found".into() } else { reason_text.into() },
+        );
+        if let TokenSource::Server(name) = source {
+            failure = failure.with_detail("server", name.into());
+        }
+        if missing {
+            failure = match source {
+                TokenSource::Flag => failure
+                    .with_note(
+                        "the file passed to --token-file does not exist; it may have been rotated or removed",
+                    )
+                    .with_note(
+                        "refresh or re-issue the token (for example after a session role change or oversight promotion), or pass an existing file",
+                    ),
+                TokenSource::Env => failure
+                    .with_note(
+                        "the token file may have been rotated, removed, or not yet re-issued (for example after a session role change or oversight promotion)",
+                    )
+                    .with_note(format!(
+                        "refresh or re-issue the session token, or override it with --token-file or {TOKEN_ENV}"
+                    )),
+                TokenSource::Server(name) => failure
+                    .with_note(format!(
+                        "re-authenticate with `graft login {name} --endpoint URL`, or override with --token-file, {TOKEN_FILE_ENV}, or {TOKEN_ENV}"
+                    ))
+                    .with_note(
+                        "if this token file is managed by a session orchestrator, refresh or re-issue the session token (for example after a role change or oversight promotion)",
+                    ),
+            };
+        }
+        failure
+    })
+}
+
+pub(crate) fn token_from_file_with_source(
+    path: &Path,
+    source: TokenSource<'_>,
+) -> Result<String, Failure> {
+    let text = read_token_file(path, source)?;
     let token = text.trim().to_owned();
     if token.is_empty() {
-        return Err(Failure::new(
+        let mut failure = Failure::new(
             crate::Exit::Failure,
             "token",
             format!("the token file {} is empty", path.display()),
-        ));
+        )
+        .with_detail("source", source.key().into())
+        .with_detail("reason", "empty".into())
+        .with_note(
+            "refresh or re-issue the token (for example after a session role change or oversight promotion), or run `graft login`",
+        );
+        if let TokenSource::Server(name) = source {
+            failure = failure.with_detail("server", name.into());
+        }
+        return Err(failure);
     }
     Ok(token)
+}
+
+#[cfg(test)]
+pub(crate) fn token_from_file(path: &Path) -> Result<String, Failure> {
+    token_from_file_with_source(path, TokenSource::Flag)
 }
 
 impl Conn {
@@ -708,12 +803,82 @@ mod tests {
         assert_eq!(failure.exit, crate::Exit::Failure);
         assert_eq!(failure.kind, "token");
         assert!(failure.message.contains("is empty"));
+        assert_eq!(failure.detail()["source"], "env");
+        assert_eq!(failure.detail()["reason"], "empty");
+        assert!(
+            failure
+                .notes()
+                .iter()
+                .any(|note| note.contains("refresh or re-issue")),
+            "{:?}",
+            failure.notes()
+        );
 
         let missing = dir.path().join("missing");
         let failure = read_token_from(None, None, missing.to_str()).unwrap_err();
         assert_eq!(failure.exit, crate::Exit::Failure);
         assert_eq!(failure.kind, "token");
         assert!(failure.message.contains("cannot read the token file"));
+        assert!(failure.message.contains("from GRAFT_TOKEN_FILE"));
+        assert!(failure.message.contains("not found"));
+        assert!(!failure.message.contains("entity not found"));
+        assert_eq!(failure.detail()["source"], "env");
+        assert_eq!(failure.detail()["reason"], "not_found");
+        assert!(
+            failure
+                .notes()
+                .iter()
+                .any(|note| note.contains("oversight promotion")),
+            "{:?}",
+            failure.notes()
+        );
+        assert!(
+            failure
+                .notes()
+                .iter()
+                .any(|note| note.contains("refresh or re-issue")),
+            "{:?}",
+            failure.notes()
+        );
+
+        let flag_failure = read_token_from(Some(&missing), None, None).unwrap_err();
+        assert_eq!(flag_failure.kind, "token");
+        assert!(flag_failure.message.contains("from --token-file"));
+        assert!(flag_failure.message.contains("not found"));
+        assert_eq!(flag_failure.detail()["source"], "flag");
+        assert_eq!(flag_failure.detail()["reason"], "not_found");
+        assert!(
+            flag_failure
+                .notes()
+                .iter()
+                .any(|note| note.contains("refresh or re-issue")),
+            "{:?}",
+            flag_failure.notes()
+        );
+
+        let mut user = user_with_servers(dir.path());
+        user.servers.get_mut("default").unwrap().token_file = missing;
+        let server_failure = resolve_settings_from_sources(None, &user, None, None, None)
+            .err()
+            .expect("missing server token file");
+        assert_eq!(server_failure.kind, "token");
+        assert!(
+            server_failure
+                .message
+                .contains("configured for server default")
+        );
+        assert!(server_failure.message.contains("not found"));
+        assert_eq!(server_failure.detail()["source"], "server_config");
+        assert_eq!(server_failure.detail()["server"], "default");
+        assert_eq!(server_failure.detail()["reason"], "not_found");
+        assert!(
+            server_failure
+                .notes()
+                .iter()
+                .any(|note| note.contains("graft login default")),
+            "{:?}",
+            server_failure.notes()
+        );
     }
 
     #[test]
