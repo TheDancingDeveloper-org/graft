@@ -29,6 +29,8 @@ awk -v version="$version" '
   exit 1
 }
 
+"$(dirname -- "$0")/check-public-notes.sh" "$output"
+
 # GitHub rejects a release body over 125,000 characters. Keep the notes
 # under 100,000 bytes by cutting before the last "### " section line that
 # still fits, then point at the full changelog.
