@@ -30,7 +30,7 @@ jobs:
     runs-on: [self-hosted]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: every job names a self-hosted runner
         run: |
           set -euo pipefail
@@ -84,7 +84,7 @@ jobs:
     runs-on: [self-hosted]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Docs-only diffs skip the build but still report the check (WI-2401).
       - id: scope
         env:
@@ -115,7 +115,7 @@ jobs:
     runs-on: [self-hosted]
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Docs-only diffs skip the build but still report the check (WI-2401).
       - id: scope
         env:
@@ -141,7 +141,7 @@ jobs:
     # ci-k8s. Lower it once the build cache hits.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Docs-only diffs skip the build but still report the check (WI-2401).
       - id: scope
         env:
@@ -220,7 +220,7 @@ jobs:
     continue-on-error: true
     if: github.event_name == 'merge_group'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -245,7 +245,7 @@ jobs:
     continue-on-error: false
     if: github.event_name == 'merge_group'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -271,6 +271,6 @@ jobs:
     timeout-minutes: 60
     if: github.event_name == 'merge_group'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: compose smoke
         run: scripts/compose-smoke.sh
