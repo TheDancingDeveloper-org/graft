@@ -1,0 +1,1 @@
+- release: assembling the changelog and GitHub release notes now strips trailing work-item references and refuses to publish text that names internal changeset ids, work items, sessions, graft lines or batch numbers.
