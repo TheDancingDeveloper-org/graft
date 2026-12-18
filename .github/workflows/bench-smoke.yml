@@ -25,7 +25,7 @@ jobs:
     runs-on: [self-hosted]
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Docs-only diffs skip the build but still report the check (WI-2401).
       - id: scope
         env:
@@ -42,7 +42,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The self-hosted image ships no language runtime.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.scope.outputs.docs_only != 'true'
         with:
           python-version: "3.12"
@@ -86,7 +86,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/bench/summary.md" ]; then
             cat "$RUNNER_TEMP/bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.scope.outputs.docs_only != 'true'
         with:
           name: bench-smoke
@@ -100,9 +100,9 @@ jobs:
     runs-on: [self-hosted, rust-heavy]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The self-hosted runner image ships no pytest; install it here.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: install pytest
